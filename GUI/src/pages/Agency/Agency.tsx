@@ -51,6 +51,7 @@ import {
   CreateSourceFileRequest,
   CreateSourceWithUrlListRequest,
 } from 'services/sources';
+import { ckbPath } from 'utils/paths';
 
 interface KnowledgeBaseFormData {
   subsector: string;
@@ -312,7 +313,7 @@ const Agency: FC = () => {
       setFormData(getInitialFormData);
       queryClient.invalidateQueries(['sources']);
       if (sourceId) {
-        navigate(`/source/${sourceId}/files`);
+        navigate(ckbPath(`/source/${sourceId}/files`));
       }
     },
     onError: (error: any) => {
@@ -660,7 +661,7 @@ const Agency: FC = () => {
       enableColumnFilter: false,
       cell: ({ row }) => (
         <Link
-          to={`/source/${row.original.baseId}/files`}
+          to={ckbPath(`/source/${row.original.baseId}/files`)}
           style={{ textDecoration: 'underline', color: '#005AA3' }}
         >
           <Tooltip content={row.original.url}>
@@ -764,7 +765,7 @@ const Agency: FC = () => {
 
           <Link
             style={{ display: 'flex', textDecoration: 'none' }}
-            to={`/source/${row.original.baseId}/schedule`}
+            to={ckbPath(`/source/${row.original.baseId}/schedule`)}
           >
             <Button
               disabled={
