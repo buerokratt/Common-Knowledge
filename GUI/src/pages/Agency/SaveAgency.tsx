@@ -12,6 +12,7 @@ import {
   UpdateAgencyRequest,
   Agency,
 } from 'services/agencies';
+import { ckbPath } from 'utils/paths';
 import './SaveAgency.scss';
 
 interface AgencyFormData {
@@ -74,7 +75,7 @@ const SaveAgency: FC = () => {
       // Invalidate and refetch agencies list
       queryClient.invalidateQueries(['agencies']);
       // Navigate to the created agency detail page
-      navigate(`/agency/${data.baseId}`);
+      navigate(ckbPath(`/agency/${data.baseId}`));
     },
     onError: (error: any) => {
       toast.open({
@@ -102,7 +103,7 @@ const SaveAgency: FC = () => {
       queryClient.invalidateQueries(['agencies']);
       queryClient.invalidateQueries(['agency', id]);
       // Navigate back to agency detail or list
-      navigate(`/agency/${id}`);
+      navigate(ckbPath(`/agency/${id}`));
     },
     onError: (error: any) => {
       toast.open({
@@ -193,7 +194,7 @@ const SaveAgency: FC = () => {
   if (isEditMode && agencyError) {
     return (
       <div className="create-agency-container">
-        <Link to="/agency">
+        <Link to={ckbPath('/agency')}>
           <Button appearance="secondary">{t('global.back')}</Button>
         </Link>
       </div>
@@ -211,7 +212,7 @@ const SaveAgency: FC = () => {
       <Card
         footer={
           <Track gap={16} justify="between">
-            <Link to={'/agency'}>
+            <Link to={ckbPath('/agency')}>
               <Button
                 style={{
                   color: '#005AA3',

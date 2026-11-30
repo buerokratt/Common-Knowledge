@@ -40,6 +40,7 @@ import {
   fetchFileData,
   EditorState,
 } from 'services/files';
+import { ckbPath } from 'utils/paths';
 
 interface FormData {
   search: string;
@@ -466,7 +467,7 @@ const ApiDetail: FC = () => {
           align="center"
         >
           <div>
-            <Link to="/api" style={{ textDecoration: 'none' }}>
+            <Link to={ckbPath('/api')} style={{ textDecoration: 'none' }}>
               <span className="agencies__agency">
                 {sourceData?.name || sourceData?.url || 'API Integration'}
               </span>
