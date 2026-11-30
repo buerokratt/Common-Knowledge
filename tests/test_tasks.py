@@ -24,6 +24,7 @@ import pytest
 from unstructured.documents.elements import Table
 
 if TYPE_CHECKING:
+    from api.models import SourceCleaningTask
     from worker.tasks import LLMEvaluation, LLMExtraction
 
 
@@ -1823,6 +1824,19 @@ class TestLLMHelpers:
         result = _llm_extract(client, "dep", "<html></html>")
         assert result.status == "error"
         assert result.content == ""
+        assert result.error is not None
+        assert "LLM API error during re-extraction" in result.error
+
+    def test_llm_extract_oversized_input_is_not_an_error(self) -> None:
+        """Skipping an oversized page is deliberate, not a failure to report."""
+        from worker.tasks import _llm_extract
+
+        client = MagicMock()
+        with patch("worker.tasks._LLM_INPUT_TOKEN_CEILING", 0):
+            result = _llm_extract(client, "dep", "<html><body><p>x</p></body></html>")
+        client.chat.completions.create.assert_not_called()
+        assert result.status == "error"
+        assert result.error is None
 
     def test_llm_extract_returns_content(self) -> None:
         from worker.tasks import _llm_extract
@@ -2041,6 +2055,56 @@ class TestCleanHtmlReport:
         assert report.extraction_method == "beautifulsoup"
         assert report.extraction.status == "empty"
         assert report.deterministic_text is None
+        assert report.errors == []
+
+    def test_fail_verdict_is_not_an_error(self, tmp_path: Path) -> None:
+        """A FAIL verdict is a quality judgement, not something that went wrong."""
+        from worker.tasks import clean_html
+
+        entity = _make_entity(tmp_path, ".html", self.HTML, use_llm=True)
+        with (
+            patch("worker.tasks._trafilatura_extract", return_value="Traf"),
+            patch("worker.tasks._llm_evaluate", return_value=_eval("fail", "x", "nav")),
+            patch("worker.tasks._beautifulsoup_extract", return_value="BS"),
+        ):
+            _, report = clean_html(entity, client=MagicMock(), deployment="dep")
+
+        assert report.errors == []
+
+    def test_llm_errors_are_collected(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from worker.tasks import LLMExtraction, clean_html
+
+        entity = _make_entity(
+            tmp_path, ".html", self.HTML, use_llm=True, use_llm_correction=True
+        )
+        extraction = LLMExtraction(
+            "error", error="LLM API error during re-extraction: 404"
+        )
+        with (
+            patch("worker.tasks._trafilatura_extract", return_value="Traf"),
+            patch(
+                "worker.tasks._llm_evaluate",
+                return_value=_eval("error", "LLM API error during evaluation: 404"),
+            ),
+            patch("worker.tasks._llm_extract", return_value=extraction),
+            patch("worker.tasks._beautifulsoup_extract", return_value="BS"),
+            caplog.at_level(logging.ERROR, logger="worker.tasks"),
+        ):
+            text, report = clean_html(entity, client=MagicMock(), deployment="dep")
+
+        assert text == "BS"
+        assert report.errors == [
+            "LLM API error during evaluation: 404",
+            "LLM API error during re-extraction: 404",
+        ]
+        # The evaluation error is logged at ERROR, not INFO, so the log and
+        # the report agree on what counts as an error.
+        assert any(
+            r.levelno == logging.ERROR and "LLM evaluation ERROR" in r.message
+            for r in caplog.records
+        )
 
 
 class TestCleaningReportPersistence:
@@ -2174,8 +2238,10 @@ class TestCleaningReportPersistence:
         ):
             clean_file_task(entity)
 
+        # Cleaning still completes, but the failure reaches the error report.
         mock_cleanup.assert_called_once()
-        mock_send_error.assert_not_called()
+        mock_send_error.assert_called_once()
+        assert "failed to save cleaning report" in mock_send_error.call_args.args[2]
 
     # -----------------------------------------------------------------
     # HTML pre-strip before LLM re-extract
@@ -2402,6 +2468,155 @@ class TestCleaningReportPersistence:
         result = _llm_extract(client, "dep", "<html></html>")
         assert result.status == "error"
         assert result.content == ""
+        assert result.error is not None
+        assert "truncated" in result.error
+
+
+# ---------------------------------------------------------------------------
+# Error reporting — what reaches the run's error report (reports/logs/add)
+# ---------------------------------------------------------------------------
+
+
+def _ok_post_response() -> MagicMock:
+    resp = MagicMock()
+    resp.json.return_value = {"response": "http://mock/file"}
+    resp.raise_for_status.return_value = None
+    return resp
+
+
+def _error_report_calls(mock_post: MagicMock) -> list:
+    return [c for c in mock_post.call_args_list if "reports/logs/add" in c.args[0]]
+
+
+class TestCleaningErrorReporting:
+    def test_llm_404_is_reported_while_file_still_cleans(self, tmp_path: Path) -> None:
+        """
+        The bug: a missing Azure deployment (404 DeploymentNotFound) fails
+        the LLM calls, the page falls back to BeautifulSoup and is cleaned
+        "successfully" -- and the run's error report showed 0 errors.
+        """
+        from openai import NotFoundError
+        from worker.tasks import clean_file_task
+
+        entity = _make_entity(
+            tmp_path,
+            ".html",
+            "<html><body><main><p>Some page text.</p></main></body></html>",
+            use_llm=True,
+            use_llm_correction=True,
+        )
+        entity.extract_images = False
+        client = MagicMock()
+        client.chat.completions.create.side_effect = NotFoundError(
+            "Error code: 404 - DeploymentNotFound",
+            response=MagicMock(status_code=404),
+            body=None,
+        )
+        fallback = "The page text recovered by the BeautifulSoup fallback."
+
+        with (
+            patch("worker.tasks.requests.post", return_value=_ok_post_response()),
+            patch("worker.tasks.cleanup_directory") as mock_cleanup,
+            patch("worker.tasks.get_vault_secrets"),
+            patch("worker.tasks._make_openai_client", return_value=client),
+            patch("worker.tasks._deterministic_extract", return_value="Traf text"),
+            patch("worker.tasks._beautifulsoup_extract", return_value=fallback),
+            patch("worker.tasks.send_error") as mock_send_error,
+        ):
+            clean_file_task(entity)
+
+        # The file is still cleaned through the fallback...
+        assert fallback in (tmp_path / "cleaned.txt").read_text()
+        mock_cleanup.assert_called_once()
+        # ...and both LLM failures reach the report as ONE entry for the page.
+        mock_send_error.assert_called_once()
+        url, error_type, message, *ids = mock_send_error.call_args.args
+        assert (url, error_type) == ("https://example.com", "cleaning")
+        assert ids == ["source-id", "agency-id", "report-id"]
+        assert "LLM API error during evaluation" in message
+        assert "LLM API error during re-extraction" in message
+        assert "DeploymentNotFound" in message
+
+    def test_clean_run_reports_no_errors(self, tmp_path: Path) -> None:
+        from worker.tasks import clean_file_task
+
+        entity = _make_entity(tmp_path, ".txt", "Some plain text to clean.\n")
+        with (
+            patch("worker.tasks.requests.post", return_value=_ok_post_response()),
+            patch("worker.tasks.cleanup_directory"),
+            patch("worker.tasks.send_error") as mock_send_error,
+        ):
+            clean_file_task(entity)
+
+        mock_send_error.assert_not_called()
+
+    @staticmethod
+    def _source_task(tmp_path: Path) -> SourceCleaningTask:
+        from api.models import SourceCleaningTask
+
+        # logs_path must sit under /scrapped-data; point that root at tmp_path.
+        with patch("api.models._ALLOWED_ROOT", tmp_path):
+            return SourceCleaningTask.model_validate(
+                {
+                    "source_base_id": "source-id",
+                    "agency_base_id": "agency-id",
+                    "source_run_report_base_id": "report-id",
+                    "logs_path": str(tmp_path / "cleaning.log"),
+                    "files": [
+                        {
+                            "baseId": "file-id",
+                            "sourceBaseId": "source-id",
+                            "url": "https://example.com",
+                        }
+                    ],
+                }
+            )
+
+    def test_hard_failure_is_reported_once(self, tmp_path: Path) -> None:
+        """
+        catch_error in clean_file_task already reports a failed file;
+        clean_source_task used to report it a second time, so one failed
+        page added 2 to the run's error count.
+        """
+        import requests as _requests
+        from worker.tasks import clean_source_task
+
+        entity = _make_entity(tmp_path, ".txt", "Some text.\n")
+        ok = _ok_post_response()
+
+        def _post(url: str, *args: object, **kwargs: object) -> MagicMock:
+            if "update-cleaned-file" in url:
+                raise _requests.ConnectionError("ruuter down")
+            return ok
+
+        with (
+            patch("worker.tasks.requests.post", side_effect=_post) as mock_post,
+            patch("worker.tasks.requests.get"),
+            patch("worker.tasks.EntityToClean", return_value=entity),
+        ):
+            clean_source_task(self._source_task(tmp_path))
+
+        calls = _error_report_calls(mock_post)
+        assert len(calls) == 1
+        assert "ruuter down" in calls[0].kwargs["json"]["error_message"]
+
+    def test_setup_failure_is_reported_once(self, tmp_path: Path) -> None:
+        """A file that cannot even be set up never reaches catch_error, so
+        clean_source_task must still report it -- exactly once."""
+        from worker.tasks import clean_source_task
+
+        with (
+            patch(
+                "worker.tasks.requests.post", return_value=_ok_post_response()
+            ) as mock_post,
+            patch("worker.tasks.requests.get"),
+            patch("worker.tasks.EntityToClean", side_effect=ValueError("bad path")),
+        ):
+            clean_source_task(self._source_task(tmp_path))
+
+        calls = _error_report_calls(mock_post)
+        assert len(calls) == 1
+        assert "bad path" in calls[0].kwargs["json"]["error_message"]
 
 
 # ---------------------------------------------------------------------------

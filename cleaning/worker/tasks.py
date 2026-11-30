@@ -9,7 +9,7 @@ import re
 import socket
 import textwrap
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html import escape as html_escape
 from pathlib import Path
 from typing import Any
@@ -1390,12 +1390,19 @@ class LLMEvaluation:
 
 @dataclass
 class LLMExtraction:
-    """Outcome of _llm_extract. status is "success", "empty", or "error"."""
+    """
+    Outcome of _llm_extract. status is "success", "empty", or "error".
+
+    error carries the message of a genuine failure (API error, truncated or
+    table-dropping answer), so it can be reported. It stays None when the
+    call was skipped on purpose (oversized input), which is not a failure.
+    """
 
     status: str
     content: str = ""
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    error: str | None = None
 
 
 @dataclass
@@ -1414,6 +1421,10 @@ class CleaningReport:
     # Deterministic text replaced by the LLM re-extraction (comprehensive mode);
     # uploaded alongside the report so both versions can be compared later.
     deterministic_text: str | None = None
+    # Errors the cleaning recovered from (e.g. an LLM outage answered by a
+    # BeautifulSoup fallback). The file is still cleaned, but each of these is
+    # logged at ERROR and must also reach the run's error report.
+    errors: list[str] = field(default_factory=list)
 
 
 def _usage_tokens(response: object) -> tuple[int | None, int | None]:
@@ -1542,30 +1553,33 @@ def _llm_extract(
         # leaving unbalanced HTML. Treat it as a failure so the caller falls
         # back rather than writing malformed markup to cleaned.txt.
         if choice.finish_reason == "length":
-            logger.error(
-                "LLM re-extraction hit the output token limit and was truncated"
-            )
-            return LLMExtraction("error")
+            message = "LLM re-extraction hit the output token limit and was truncated"
+            logger.error(message)
+            return LLMExtraction("error", error=message)
         content = (choice.message.content or "").strip()
     except APIError as e:
-        logger.error(f"LLM API error during re-extraction: {e}")
-        return LLMExtraction("error")
+        message = f"LLM API error during re-extraction: {e}"
+        logger.error(message)
+        return LLMExtraction("error", error=message)
     except Exception as e:
-        logger.error(f"Unexpected error during LLM re-extraction: {e}")
-        return LLMExtraction("error")
+        message = f"Unexpected error during LLM re-extraction: {e}"
+        logger.error(message)
+        return LLMExtraction("error", error=message)
 
     prompt_tokens, completion_tokens = _usage_tokens(response)
     if content:
         content, missing = _restore_tables(content, tables, markers)
         if missing and _dropped_main_content(content, missing):
-            logger.error(
+            message = (
                 f"LLM re-extraction dropped {len(missing)} table(s) carrying more "
                 "text than it kept; treating it as failed"
             )
+            logger.error(message)
             return LLMExtraction(
                 "error",
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
+                error=message,
             )
     return LLMExtraction(
         "success" if content else "empty",
@@ -1652,10 +1666,18 @@ def clean_html(
     logger.info(f"[html] running LLM evaluation for {entity.url}")
     evaluation = _llm_evaluate(client, deployment, extracted)
     report.evaluation = evaluation
-    logger.info(
-        f"[html] LLM evaluation {evaluation.verdict.upper()} for {entity.url}: "
-        f"{evaluation.reason}"
-    )
+    if evaluation.verdict == "error":
+        # The evaluation itself failed (API outage, bad response) -- unlike a
+        # FAIL verdict, this is an error to surface, not a quality judgement.
+        logger.error(
+            f"[html] LLM evaluation ERROR for {entity.url}: {evaluation.reason}"
+        )
+        report.errors.append(evaluation.reason)
+    else:
+        logger.info(
+            f"[html] LLM evaluation {evaluation.verdict.upper()} for {entity.url}: "
+            f"{evaluation.reason}"
+        )
 
     if evaluation.passed:
         return extracted, report
@@ -1670,6 +1692,8 @@ def clean_html(
     logger.info(f"[html] LLM correction: re-extracting from raw HTML for {entity.url}")
     extraction = _llm_extract(client, deployment, html, url=entity.url)
     report.extraction = extraction
+    if extraction.error:
+        report.errors.append(extraction.error)
     if extraction.content:
         report.extraction_method = "llm"
         report.deterministic_text = extracted
@@ -2189,12 +2213,15 @@ def extract_images_from_pptx(entity: EntityToClean) -> list[Path]:
     return saved
 
 
-def extract_images(entity: EntityToClean, file_type: str) -> list[Path]:
+def extract_images(
+    entity: EntityToClean, file_type: str, errors: list[str] | None = None
+) -> list[Path]:
     """
     Dispatcher: call the right extractor for the given file type.
     Returns an empty list for formats with no image content (e.g. .txt).
     Any unexpected top-level failure is caught, logged, and treated as
-    zero images so the rest of the pipeline is never blocked.
+    zero images so the rest of the pipeline is never blocked; its message is
+    appended to *errors* (when given) so it can be reported.
     """
     extractors = {
         ".html": extract_images_from_html,
@@ -2208,9 +2235,10 @@ def extract_images(entity: EntityToClean, file_type: str) -> list[Path]:
     try:
         return extractor(entity)
     except Exception as e:
-        logger.error(
-            f"[images] top-level extraction error for {entity.file_path} ({file_type}): {e}"
-        )
+        message = f"[images] top-level extraction error for {entity.file_path} ({file_type}): {e}"
+        logger.error(message)
+        if errors is not None:
+            errors.append(message)
         return []
 
 
@@ -2321,9 +2349,11 @@ def clean_file_task(entity: EntityToClean) -> None:
                     f"Detected language: {detected_language} for {entity.file_path.as_posix()}"
                 )
             except LangDetectException as e:
-                logger.error(
+                message = (
                     f"Language detection failed for {entity.file_path.as_posix()}: {e}"
                 )
+                logger.error(message)
+                report.errors.append(message)
 
         # Write and upload cleaned text
         cleaned_text_filename = entity.directory_path / "cleaned.txt"
@@ -2384,7 +2414,9 @@ def clean_file_task(entity: EntityToClean) -> None:
         # image must not abort an otherwise-successful cleaning job.
         uploaded_image_urls: list[str] = []
         extracted_images = (
-            extract_images(entity, file_type) if entity.extract_images else []
+            extract_images(entity, file_type, report.errors)
+            if entity.extract_images
+            else []
         )
         for img_path in extracted_images:
             try:
@@ -2430,8 +2462,32 @@ def clean_file_task(entity: EntityToClean) -> None:
             entity, report, file_type, uploaded_cleaned_text_url, ruuter_timeout
         )
 
+        # The file is cleaned, but anything that went wrong on the way (and
+        # was recovered from) must still show up in the run's error report.
+        _report_recovered_errors(entity, report.errors)
+
         # All uploads confirmed -- safe to delete the working directory
         cleanup_directory(entity)
+
+
+def _report_recovered_errors(entity: EntityToClean, errors: list[str]) -> None:
+    """
+    Send the errors a successful cleaning recovered from to the run's error
+    report, as a single entry for the file: a broken LLM deployment fails both
+    the evaluation and the re-extraction of every page, and counting each of
+    those separately would inflate the report's error count. send_error never
+    raises, so this cannot fail the already-finished cleaning.
+    """
+    if not errors:
+        return
+    send_error(
+        entity.url,
+        "cleaning",
+        "; ".join(errors),
+        entity.source_base_id,
+        entity.agency_base_id,
+        entity.source_run_report_base_id,
+    )
 
 
 def _send_cleaning_report(
@@ -2443,7 +2499,8 @@ def _send_cleaning_report(
 ) -> None:
     """
     Persist the cleaning report via Ruuter. Best-effort: the file is already
-    cleaned and stored, so any failure here is logged and never raised.
+    cleaned and stored, so any failure here is logged and recorded in
+    report.errors, never raised.
 
     All values are sent as strings with "" for missing ones -- Resql maps ""
     back to NULL (NULLIF), matching how other optional fields are passed.
@@ -2500,7 +2557,9 @@ def _send_cleaning_report(
         r.raise_for_status()
         logger.info(f"Saved cleaning report for {entity.file_path.as_posix()}")
     except Exception as e:
-        logger.error(f"[cleaning] failed to save cleaning report for {entity.url}: {e}")
+        message = f"[cleaning] failed to save cleaning report for {entity.url}: {e}"
+        logger.error(message)
+        report.errors.append(message)
 
 
 # ---------------------------------------------------------------------------
@@ -2556,10 +2615,10 @@ def clean_source_task(task: SourceCleaningTask) -> None:
                 use_llm_correction=task.use_llm_correction,
                 extract_images=task.extract_images,
             )
-            clean_file_task(entity)
         except Exception as e:
-            # Catches both ValidationError and any runtime error -- both are
-            # reported the same way and must not stop the remaining files.
+            # Setting the file up failed (ValidationError, Ruuter unreachable)
+            # before clean_file_task could run -- report it here, and move on
+            # so it does not stop the remaining files.
             send_error(
                 file.url,
                 "cleaning",
@@ -2568,6 +2627,15 @@ def clean_source_task(task: SourceCleaningTask) -> None:
                 task.agency_base_id,
                 task.source_run_report_base_id,
             )
+            continue
+
+        try:
+            clean_file_task(entity)
+        except Exception:
+            # catch_error inside clean_file_task has already logged and
+            # reported this failure; reporting it again here would count one
+            # failed file as two errors. Just carry on with the next file.
+            pass
 
     # Upload the cleaning log
     cleaning_log_url = ""
