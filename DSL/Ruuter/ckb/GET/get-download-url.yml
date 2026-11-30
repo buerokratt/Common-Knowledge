@@ -25,7 +25,7 @@ validatePath:
 returnError:
   assign:
     errorResponse:
-      code: "MISSING_PARAMETER"
+      code: "MISSING_FILE_PATH"
       error: "Path parameter is required"
   next: returnErrorResponse
 

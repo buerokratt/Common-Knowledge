@@ -724,9 +724,9 @@
     "INVALID_URL": "Please enter a valid URL starting with http:// or https://",
     "DUPLICATE_FILES": "Files with the same name already exist in this source",
     "NOT_FOUND_OR_CHANGED": "The item was not found or was changed by someone else. Refresh the page and try again",
-    "AGENCY_ALREADY_EXISTS": "An agency already exists. CKB supports only one agency per deployment.",
+    "AGENCY_ALREADY_EXISTS": "An agency already exists. CKB supports only one agency per deployment",
     "AGENCY_NAME_EXISTS": "An agency with this name already exists",
     "AGENCY_DELETE_NOT_ALLOWED": "The agency cannot be deleted. CKB supports only one agency per deployment",
-    "MISSING_PARAMETER": "The file path is missing. Refresh the page and try again"
+    "MISSING_FILE_PATH": "The file path is missing. Refresh the page and try again"
   }
 }

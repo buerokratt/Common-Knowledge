@@ -722,12 +722,12 @@
     "AGENCY_NOT_FOUND": "Selle allika asutust ei leitud",
     "NO_FILES_TO_CLEAN": "Selle allika puhul pole ülevaatamisel faile, mida puhastada",
     "SCRAPING_REPORT_MISSING": "Kraapimise aruannet ei leitud. Enne puhastamist käivitage kraapimine vähemalt korra",
-    "INVALID_URL": "Palun sisesta kehtiv URL, mis algab http:// või https://",
+    "INVALID_URL": "Palun sisestage kehtiv URL, mis algab http:// või https://",
     "DUPLICATE_FILES": "Selles allikas on juba sama nimega failid",
     "NOT_FOUND_OR_CHANGED": "Kirjet ei leitud või keegi teine on seda muutnud. Värskendage lehte ja proovige uuesti",
-    "AGENCY_ALREADY_EXISTS": "Asutus on juba olemas. CKB toetab ühe rakenduse kohta vaid ühte agentuuri.",
+    "AGENCY_ALREADY_EXISTS": "Asutus on juba olemas. CKB toetab ühe rakenduse kohta vaid ühte asutust",
     "AGENCY_NAME_EXISTS": "Sellise nimega asutus on juba olemas",
     "AGENCY_DELETE_NOT_ALLOWED": "Asutust ei saa kustutada. CKB toetab ühe rakenduse kohta ainult ühte asutust",
-    "MISSING_PARAMETER": "Faili asukoht puudub. Värskendage lehte ja proovige uuesti"
+    "MISSING_FILE_PATH": "Faili asukoht puudub. Värskendage lehte ja proovige uuesti"
   }
 }
