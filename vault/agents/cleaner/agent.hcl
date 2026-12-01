@@ -1,5 +1,6 @@
 vault {
-  address = "http://vault:8200"
+  # No address here: the agent reads it from VAULT_ADDR, which compose sets
+  # from CKB_VAULT_ADDR so each environment can point at its own Vault.
   retry {
     num_retries = 5
   }
