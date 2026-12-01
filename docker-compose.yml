@@ -664,7 +664,8 @@ services:
       - AZURE_STORAGE_CONTAINER=${AZURE_STORAGE_CONTAINER:-}
       # The Azure Blob credential, read from Vault per run through this
       # service's own agent token. Unused while the backend is s3.
-      - VAULT_ADDR=${CKB_VAULT_ADDR:-http://vault:8200}
+      # Overrides CKB_VAULT in constants.ini; see the vault service's alias.
+      - CKB_VAULT=${CKB_VAULT_ADDR:-http://vault:8200}
       - VAULT_TOKEN_PATH=/agent/out/token
       - VAULT_SECRET_PATH=blob/connections/azure_blob/content
     # s3 does not use Vault; an azure_blob run without a token fails with ConfigurationError.
