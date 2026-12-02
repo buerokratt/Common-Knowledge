@@ -7,7 +7,7 @@ dependencies = []
 
 [project.optional-dependencies]
 cleaning = [
-    "fastapi==0.115.12",
+    "fastapi==0.165.0",
     "uvicorn==0.34.2",
     "unstructured[docx,doc,pptx,md]==0.18.5",
     "pydantic-settings==2.10.1",
@@ -26,7 +26,7 @@ cleaning = [
 ]
 scrapper = [
     "scrapy==2.13.2",
-    "fastapi==0.115.12",
+    "fastapi==0.165.0",
     "uvicorn==0.34.2",
     "celery==5.5.3",
     "pydantic-settings==2.10.1",
@@ -35,18 +35,18 @@ scrapper = [
     "beautifulsoup4==4.13.4",
 ]
 scheduler = [
-    "fastapi==0.115.12",
+    "fastapi==0.165.0",
     "uvicorn==0.34.2",
     "croniter==6.0.0",
 ]
 data-export = [
-    "fastapi==0.115.12",
+    "fastapi==0.165.0",
     "psycopg2-binary==2.9.10",
     "uvicorn==0.34.2",
     "pydantic-settings==2.10.1",
 ]
 file-processing = [
-    "fastapi==0.115.12",
+    "fastapi==0.165.0",
     "uvicorn==0.34.2",
     "pydantic-settings==2.10.1",
     "boto3==1.34.0",
@@ -56,7 +56,7 @@ file-processing = [
     "PyYAML==6.0.2",
 ]
 content-external = [
-    "fastapi==0.115.12",
+    "fastapi==0.165.0",
     "uvicorn==0.34.2",
     "pydantic-settings==2.10.1",
     "boto3==1.34.0",
