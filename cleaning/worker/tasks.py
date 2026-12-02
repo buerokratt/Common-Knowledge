@@ -31,7 +31,13 @@ from unstructured.partition.html import partition_html
 
 from api.config import settings, get_vault_secrets, VaultSecrets
 from api.models import EntityToClean, SourceCleaningTask
-from worker.utils import catch_error, cleanup_directory, send_error
+from worker.utils import (
+    ERROR_TYPE_CLEANING,
+    ERROR_TYPE_CLEANING_RECOVERED,
+    catch_error,
+    cleanup_directory,
+    send_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -2475,15 +2481,17 @@ def _report_recovered_errors(entity: EntityToClean, errors: list[str]) -> None:
     Send the errors a successful cleaning recovered from to the run's error
     report, as a single entry for the file: a broken LLM deployment fails both
     the evaluation and the re-extraction of every page, and counting each of
-    those separately would inflate the report's error count. send_error never
+    those separately would inflate the report's error count. Identical
+    messages are sent once, and the entry is typed ERROR_TYPE_CLEANING_RECOVERED
+    so a cleaned page is not mistaken for a missing one. send_error never
     raises, so this cannot fail the already-finished cleaning.
     """
     if not errors:
         return
     send_error(
         entity.url,
-        "cleaning",
-        "; ".join(errors),
+        ERROR_TYPE_CLEANING_RECOVERED,
+        "; ".join(dict.fromkeys(errors)),
         entity.source_base_id,
         entity.agency_base_id,
         entity.source_run_report_base_id,
@@ -2621,7 +2629,7 @@ def clean_source_task(task: SourceCleaningTask) -> None:
             # so it does not stop the remaining files.
             send_error(
                 file.url,
-                "cleaning",
+                ERROR_TYPE_CLEANING,
                 str(e),
                 file.source_base_id,
                 task.agency_base_id,

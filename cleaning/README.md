@@ -423,7 +423,9 @@ POST /ckb/reports/logs/add
 ## Error Handling
 
 - Exceptions are caught per task, logged, and reported to Ruuter via `POST /ckb/reports/logs/add` — exactly once per failed file
-- Errors the cleaning recovers from — a failed LLM evaluation or re-extraction (e.g. a missing Azure deployment), a failed language detection, a top-level image extraction error, a cleaning report that could not be saved — do not stop the file, but each is logged at ERROR and they are reported together as **one** `reports/logs/add` entry for the file, so the run's error count matches the cleaning log
+- Errors the cleaning recovers from — a failed LLM evaluation or re-extraction (e.g. a missing Azure deployment), a failed language detection, a top-level image extraction error, a cleaning report that could not be saved — do not stop the file, but each is logged at ERROR and they are reported together as **one** `reports/logs/add` entry for the file (identical messages once), so the run's error count matches the cleaning log
+- The two cases are told apart by `error_type`: `cleaning` for a file that could not be cleaned, `cleaning_recovered` for a file that was cleaned despite errors. Both count towards the run's error total on the Reports page
+- Error messages are capped at 1,500 bytes before they are sent (marked `... [truncated]`): `error_message` is part of a btree index that rejects rows over 2,704 bytes. The full message stays in the cleaning log
 - Individual image extraction failures are logged (as warnings) but do not abort the overall cleaning job and are not reported
 - The working directory is deleted **only after all uploads are confirmed** — a failed upload leaves files in place for retry or inspection
 - Set `SKIP_CLEANUP=true` to always preserve the working directory (useful in tests)

@@ -2528,10 +2528,11 @@ class TestCleaningErrorReporting:
         # The file is still cleaned through the fallback...
         assert fallback in (tmp_path / "cleaned.txt").read_text()
         mock_cleanup.assert_called_once()
-        # ...and both LLM failures reach the report as ONE entry for the page.
+        # ...and both LLM failures reach the report as ONE entry for the page,
+        # typed so the cleaned page is not mistaken for a missing one.
         mock_send_error.assert_called_once()
         url, error_type, message, *ids = mock_send_error.call_args.args
-        assert (url, error_type) == ("https://example.com", "cleaning")
+        assert (url, error_type) == ("https://example.com", "cleaning_recovered")
         assert ids == ["source-id", "agency-id", "report-id"]
         assert "LLM API error during evaluation" in message
         assert "LLM API error during re-extraction" in message
@@ -2598,7 +2599,10 @@ class TestCleaningErrorReporting:
 
         calls = _error_report_calls(mock_post)
         assert len(calls) == 1
-        assert "ruuter down" in calls[0].kwargs["json"]["error_message"]
+        body = calls[0].kwargs["json"]
+        assert "ruuter down" in body["error_message"]
+        # A file that was not cleaned keeps the plain "cleaning" type.
+        assert body["error_type"] == "cleaning"
 
     def test_setup_failure_is_reported_once(self, tmp_path: Path) -> None:
         """A file that cannot even be set up never reaches catch_error, so
@@ -2616,7 +2620,56 @@ class TestCleaningErrorReporting:
 
         calls = _error_report_calls(mock_post)
         assert len(calls) == 1
-        assert "bad path" in calls[0].kwargs["json"]["error_message"]
+        body = calls[0].kwargs["json"]
+        assert "bad path" in body["error_message"]
+        assert body["error_type"] == "cleaning"
+
+    def test_identical_recovered_errors_are_sent_once(self) -> None:
+        from worker.tasks import _report_recovered_errors
+
+        entity = MagicMock(url="https://example.com")
+        with patch("worker.tasks.send_error") as mock_send_error:
+            _report_recovered_errors(entity, ["same failure", "other", "same failure"])
+
+        message = mock_send_error.call_args.args[2]
+        assert message == "same failure; other"
+
+
+class TestSendError:
+    """send_error must get every message into the report's index-bound column."""
+
+    @staticmethod
+    def _sent_message(message: str) -> str:
+        from worker.utils import send_error
+
+        with patch("worker.utils.requests.post") as mock_post:
+            send_error("https://example.com", "cleaning", message, "s", "a", "r")
+        return mock_post.call_args.kwargs["json"]["error_message"]
+
+    def test_short_message_is_unchanged(self) -> None:
+        assert self._sent_message("LLM API error") == "LLM API error"
+
+    def test_oversized_message_is_capped_and_marked(self) -> None:
+        """An index row over 2704 bytes is rejected and the report row lost;
+        incompressible text of ~2.6 KB already triggers it."""
+        import secrets
+        from worker.utils import MAX_ERROR_MESSAGE_BYTES
+
+        sent = self._sent_message(secrets.token_hex(3000))  # 6 KB, random
+        assert len(sent.encode("utf-8")) <= MAX_ERROR_MESSAGE_BYTES
+        assert sent.endswith("[truncated]")
+
+    def test_cap_counts_bytes_and_never_splits_a_character(self) -> None:
+        from worker.utils import MAX_ERROR_MESSAGE_BYTES
+
+        sent = self._sent_message("õ" * MAX_ERROR_MESSAGE_BYTES)  # 2 bytes each
+        assert len(sent.encode("utf-8")) <= MAX_ERROR_MESSAGE_BYTES
+        body = sent.removesuffix(" ... [truncated]")
+        assert body and set(body) == {"õ"}
+
+    def test_redaction_still_applies(self) -> None:
+        sent = self._sent_message("failed GET https://x.ee/a?token=SECRET123")
+        assert "SECRET123" not in sent
 
 
 # ---------------------------------------------------------------------------
