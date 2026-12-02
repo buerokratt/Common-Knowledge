@@ -174,7 +174,7 @@ When trafilatura's output is rejected by the quality evaluation and `use_llm_cor
 - Return clean Markdown with headings, lists, and emphasis preserved
 - Include no commentary — only the extracted Markdown
 
-If the LLM returns an empty response or errors out, the pipeline falls back to BeautifulSoup so the job still completes.
+If the LLM returns an empty response or errors out, the pipeline falls back to BeautifulSoup so the job still completes. An LLM *error* (as opposed to an empty answer) is still reported to the run's error report — see [Error Handling](#error-handling).
 
 This option is the most expensive (both latency and token cost — entire HTML pages are sent as input) and is **off by default**. Use it for sources where:
 
@@ -405,7 +405,7 @@ POST /ckb/agency/update-zip-dirty
 
 ### Report error
 
-Called on any task exception. Best-effort (10-second timeout, never raises).
+Called once per file that failed, or that was cleaned but recovered from errors along the way (see below). Best-effort (10-second timeout, never raises).
 
 ```
 POST /ckb/reports/logs/add
@@ -422,8 +422,11 @@ POST /ckb/reports/logs/add
 
 ## Error Handling
 
-- Exceptions are caught per task, logged, and reported to Ruuter via `POST /ckb/reports/logs/add`
-- Individual image extraction failures are logged but do not abort the overall cleaning job
+- Exceptions are caught per task, logged, and reported to Ruuter via `POST /ckb/reports/logs/add` — exactly once per failed file
+- Errors the cleaning recovers from — a failed LLM evaluation or re-extraction (e.g. a missing Azure deployment), a failed language detection, a top-level image extraction error, a cleaning report that could not be saved — do not stop the file, but each is logged at ERROR and they are reported together as **one** `reports/logs/add` entry for the file (identical messages once), so the run's error count matches the cleaning log
+- The two cases are told apart by `error_type`: `cleaning` for a file that could not be cleaned, `cleaning_recovered` for a file that was cleaned despite errors. Both count towards the run's error total on the Reports page
+- Error messages are capped at 1,500 bytes before they are sent (marked `... [truncated]`): `error_message` is part of a btree index that rejects rows over 2,704 bytes. The full message stays in the cleaning log
+- Individual image extraction failures are logged (as warnings) but do not abort the overall cleaning job and are not reported
 - The working directory is deleted **only after all uploads are confirmed** — a failed upload leaves files in place for retry or inspection
 - Set `SKIP_CLEANUP=true` to always preserve the working directory (useful in tests)
 
