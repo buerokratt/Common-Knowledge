@@ -476,7 +476,7 @@ requires-dist = [
     { name = "pymupdf", marker = "extra == 'cleaning'", specifier = "==1.25.5" },
     { name = "pymupdf4llm", marker = "extra == 'cleaning'", specifier = "==0.0.17" },
     { name = "python-docx", marker = "extra == 'cleaning'", specifier = "==1.2.0" },
-    { name = "python-multipart", marker = "extra == 'file-processing'", specifier = "==0.0.6" },
+    { name = "python-multipart", marker = "extra == 'file-processing'", specifier = "==0.0.31" },
     { name = "python-pptx", marker = "extra == 'cleaning'", specifier = "==1.0.2" },
     { name = "pyyaml", marker = "extra == 'file-processing'", specifier = "==6.0.2" },
     { name = "requests", marker = "extra == 'cleaning'", specifier = "==2.32.5" },
@@ -1809,11 +1809,11 @@ wheels = [
 
 [[package]]
 name = "python-multipart"
-version = "0.0.6"
+version = "0.0.31"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/2d/23/abcfad10c3348cb6358400f8adbc21b523bbc6c954494fd0974428068672/python_multipart-0.0.6.tar.gz", hash = "sha256:e9925a80bb668529f1b67c7fdb0a5dacdd7cbfc6fb0bff3ea443fe22bdd62132", size = 31024, upload-time = "2023-02-27T16:40:10.091Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/64/7e/9b35ad8f3d9ca680f7c87a88f19612fdd8da9796c4d3b46e560ac79dcc4a/python_multipart-0.0.31.tar.gz", hash = "sha256:fc631183bb13e56db3158a4909908dfb2e23565286744e798241e63750e5d680", size = 46689, upload-time = "2026-06-04T08:27:49.014Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b4/ff/b1e11d8bffb5e0e1b6d27f402eeedbeb9be6df2cdbc09356a1ae49806dbf/python_multipart-0.0.6-py3-none-any.whl", hash = "sha256:ee698bab5ef148b0a760751c261902cd096e57e10558e11aca17646b74ee1c18", size = 45711, upload-time = "2023-02-27T16:40:14.113Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/1e/7f7f299527a5a8ad90acd5f2f78dfa6c8495c6301a3205106ea68a84de96/python_multipart-0.0.31-py3-none-any.whl", hash = "sha256:8408153d68a9773291fc1da39a8b85a50044bddbabd2dd72e9229776b7b15e28", size = 29996, upload-time = "2026-06-04T08:27:47.804Z" },
 ]
 
 [[package]]
