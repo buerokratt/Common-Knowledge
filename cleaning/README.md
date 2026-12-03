@@ -224,7 +224,7 @@ Service endpoints are read from the repo-root `constants.ini` (the same file Ruu
 | `CKB_RUUTER_INTERNAL` | yes            | Internal Ruuter base URL including the project path (e.g. `http://ruuter-internal:8089/ckb`) |
 | `CKB_VAULT`           | when using LLM | HashiCorp Vault address                                                                 |
 
-An environment variable with the same name overrides the `constants.ini` value (used by `docker-compose-test.yml` to point at mock services). `docker-compose.yml` sets `CKB_VAULT` from the root `.env`'s `CKB_VAULT_ADDR` (default `http://vault:8200`); set `CKB_VAULT_ADDR=http://ckb-vault:8200` on a host where another stack also runs a `vault` service on `bykstack`.
+An environment variable with the same name overrides the `constants.ini` value (used by `docker-compose-test.yml` to point at mock services). `docker-compose.yml` sets `CKB_VAULT` from the root `.env`'s `CKB_VAULT_ADDR`, default `http://ckb-vault:8200`: a unique alias of CKB's Vault, because another stack on `bykstack` may also run a `vault` service. Set `CKB_VAULT_ADDR` only to point at a different Vault. Outside compose (e.g. the Helm chart), `constants.ini`'s `http://vault:8200` applies.
 
 ## Environment Variables
 

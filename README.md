@@ -118,10 +118,11 @@ S3_ENDPOINT_URL=http://localhost:8334
 # MAX_TASK_AGE_HOURS=24
 
 # Vault address for every CKB Vault client (vault-init, the Vault agents, cleaning-server,
-# content-external). Default: http://vault:8200. On a host where another stack also runs a
-# `vault` service on bykstack, the bare name can reach the wrong Vault (intermittent 403s);
-# use CKB's unique alias instead:
-# CKB_VAULT_ADDR=http://ckb-vault:8200
+# content-external). Default: http://ckb-vault:8200, a network alias of CKB's own vault
+# service. It is used instead of the bare `vault` name because other stacks on bykstack can
+# run a `vault` service too, and that name could then reach the wrong Vault (intermittent
+# 403s). Set this only to point CKB at a different Vault:
+# CKB_VAULT_ADDR=http://<other-vault-host>:8200
 ```
 
 Database connection and inter-service URLs are already wired in `docker-compose.yml` and
