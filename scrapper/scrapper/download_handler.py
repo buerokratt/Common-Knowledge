@@ -1,11 +1,9 @@
 import asyncio
 
 from scrapy import Request, Spider
-from scrapy.core.downloader.handlers.http import HTTPDownloadHandler
 from scrapy.crawler import Crawler
 from scrapy.http import Response
 from scrapy_playwright.handler import ScrapyPlaywrightDownloadHandler
-from twisted.internet.defer import Deferred
 
 
 PLAYWRIGHT_TIMEOUT_MAX_RETRIES = 3
@@ -15,32 +13,28 @@ class DownloadHandler(ScrapyPlaywrightDownloadHandler):
     def __init__(self, crawler: Crawler) -> None:
         super().__init__(crawler)
         self.crawler = crawler
-        # Initialize standard HTTP handler for non-Playwright requests
-        self._http_handler = HTTPDownloadHandler(
-            settings=crawler.settings, crawler=crawler
-        )
 
     @classmethod
     def from_crawler(cls, crawler: Crawler) -> "DownloadHandler":
         return cls(crawler)
 
-    def download_request(self, request: Request, spider: Spider) -> Deferred:
+    async def download_request(self, request: Request) -> Response:
         """
-        Main entry point for downloading requests.
-        Check if Playwright is needed, otherwise use direct HTTP.
+        Main entry point for downloading requests (Scrapy >= 2.14 async API).
+        The parent handler routes by request.meta["playwright"]: Playwright
+        for regular web pages, Scrapy's HTTP/1.1 handler otherwise.
         """
-        # Check if Playwright is requested in meta
+        spider = self.crawler.spider
         if not request.meta.get("playwright"):
             # Use direct HTTP download for uploaded files
             spider.logger.info(f"Direct HTTP download (no Playwright): {request.url}")
-            return self._http_handler.download_request(request, spider)
-
-        # Use Playwright for regular web pages
-        spider.logger.info(f"Playwright download: {request.url}")
-        return super().download_request(request, spider)
+        else:
+            # Use Playwright for regular web pages
+            spider.logger.info(f"Playwright download: {request.url}")
+        return await super().download_request(request)
 
     async def _download_request(
-        self, request: Request, spider: Spider, _attempt: int = 1
+        self, request: Request, spider: Spider | None = None, _attempt: int = 1
     ) -> Response:
         """
         Internal async download method with fallback for download errors.
@@ -50,6 +44,7 @@ class DownloadHandler(ScrapyPlaywrightDownloadHandler):
         spider in an infinite retry loop and block it from ever reaching
         parse() again (where the source's stop flag is checked).
         """
+        spider = spider or self.crawler.spider
         try:
             spider.logger.info(f"Playwright request started: {request.url}")
             async with asyncio.timeout(30):
