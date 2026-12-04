@@ -9,7 +9,7 @@ dependencies = []
 cleaning = [
     "fastapi==0.165.0",
     "uvicorn==0.34.2",
-    "unstructured[docx,doc,pptx,md]==0.24.1",
+    "unstructured[docx,doc,pptx,md]==0.27.37",
     "pydantic-settings==2.10.1",
     "beautifulsoup4==4.14.3",
     "html5lib==1.1",
