@@ -1,4 +1,7 @@
-FROM python:3.12-bookworm AS build
+# Pinned by digest (python:3.12.16-bookworm) so rebuilds are reproducible; bump the digest
+# deliberately to pick up Debian security updates. (The app runs on the uv-managed CPython
+# that matches requires-python / .python-version, not on this image's Python.)
+FROM python:3.12-bookworm@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7 AS build
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

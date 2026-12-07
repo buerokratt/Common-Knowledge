@@ -1,4 +1,7 @@
-FROM python:3.13-slim
+# Pinned by digest (python:3.13.18-slim) so rebuilds are reproducible; bump the digest
+# deliberately to pick up Debian security updates. (The app runs on the uv-managed CPython
+# that matches requires-python / .python-version, not on this image's Python.)
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
