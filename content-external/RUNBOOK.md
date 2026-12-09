@@ -204,6 +204,77 @@ token file (owned by `vault:vault`, mode 0640). Adding a `USER` to the
 Dockerfile needs the token file's mode or group set deliberately in the
 agent's sink, or every Azure run fails reading the token.
 
+## Azure AI Search indexer
+
+With `AZURE_SEARCH_VAULT_SECRET_PATH` set (on Helm,
+`contentExternal.azure.searchVaultSecretPath`), every run that changed the
+container asks the search indexer over it to run. That is an export, a
+drain, a purge or a `reconcile --repair`. See
+[README.md](README.md#azure-ai-search-indexer) for what triggers it and why.
+
+**Switching it on**
+
+1. **Check that the Azure resources exist:** the indexer, its data source on
+   `<prefix>/agencies/` (see [Manifest location](#manifest-location-temporary))
+   and its index. This service only runs the indexer, never creates one.
+   Give the data source a deletion-detection policy (native blob soft delete
+   on the storage account). Without one, a document this service deletes
+   stays in the index.
+2. **Replace the placeholders** `vault/init.sh` seeded, with `vault kv put`:
+
+   ```bash
+   vault kv put secret/content-external/azure_search \
+     service_name=<search service name, not its URL> \
+     indexer_name=<indexer name> \
+     admin_key=<admin key>
+   ```
+
+   A query key cannot run an indexer: use an admin key. On a central Vault the
+   path sits under the platform team's prefix
+   ([docs/staging-deployment.md](docs/staging-deployment.md), §2.4).
+3. **Set the variable.** Compose: `AZURE_SEARCH_VAULT_SECRET_PATH=content-external/azure_search`
+   in the root `.env`, then recreate `content-external`. Helm:
+   `--set contentExternal.azure.searchVaultSecretPath=content-external/azure_search`.
+   `AZURE_SEARCH_ENDPOINT` already sits in `constants.ini`
+   (`https://{service_name}.search.windows.net`).
+4. **Check the next run that changes something:** its `content-external run`
+   line should say `indexer_trigger=triggered`, followed by `content-external
+   indexer ... outcome=triggered`. The indexer's execution history in the
+   Azure portal should show a run starting at that time.
+
+**Reading `indexer_trigger=`.** It is in the run line, `last_run.json`,
+`/health`'s `last_run`, and every `content-external drain|reconcile|purge`
+line. It never changes the run's outcome.
+
+| Value | Meaning | What to do |
+|---|---|---|
+| `disabled` | The variable is not set | Nothing, unless the trigger should be on |
+| `not_needed` | Nothing changed, nothing pending | Nothing |
+| `triggered` | Azure accepted the run request (202) | Nothing |
+| `pending` | The run failed after changing something | Nothing; the next completed run triggers |
+| `already_running` | The indexer was mid-run (409). That pass may have started before this run's writes | Nothing; the next run asks again |
+| `failed` | Vault or the search service refused or did not answer | Read the `content-external indexer ... outcome=failed` line (below). The next run asks again |
+
+**Causes of `failed`:**
+
+- `Vault secret ... still holds a placeholder`, `has no '...' value`, or
+  `invalid 'service_name'`: fix the secret with `vault kv put`.
+  `service_name` is the name only, e.g. `ckb-search`, not
+  `https://ckb-search.search.windows.net`.
+- `HTTP 403`: the key is not an admin key, or was rotated away.
+- `HTTP 404`: the indexer name or the service name is wrong.
+- `Vault refused the read ... (HTTP 403)`: `content-external-policy` does
+  not grant the path.
+- `ConnectionError` or `Timeout`: the search service is unreachable from the
+  pod. Check egress to `*.search.windows.net`.
+
+**The pending marker.** While a trigger is owed,
+`<CONTENT_WORK_DIR>/indexer_trigger_pending` exists, and every run asks again
+until Azure answers 202. To stop it asking (the trigger was switched off, or
+the indexer was run by hand), delete the file. To make the next run ask even
+though nothing changed, `touch` it. Either way, do it while no run holds the
+lock.
+
 ## Export query ceiling (#320)
 
 Enumeration makes one watermark call and one document call per page, from
@@ -992,7 +1063,10 @@ either problem. Once, after deploying this version:
 3. Check one blob, as in "First deployment (bootstrap)" step 3. It should have
    `source_url`, `source.page_title`, `agency_id` and `chunk_count` beside
    `text`, and no `metadata.json` should appear anywhere under `documents/`.
-4. Azure AI Search: run the indexer, or let its schedule pick the changes up.
+4. Azure AI Search: with the [indexer trigger](#azure-ai-search-indexer) on,
+   the purge and the export each ran the indexer already
+   (`indexer_trigger=triggered`). Otherwise run it by hand, or let its
+   schedule pick the changes up.
    If documents indexed from `metadata.json` blobs are still in the index,
    delete them. Their keys are whatever the indexer derived from those blob
    paths, and the blobs themselves are gone.
@@ -1064,7 +1138,8 @@ no output. `content/_control/manifests/<id>/manifest.json` should exist.
 - A `manifest.json` that was indexed before the move **stays in the index**
   after its blob is deleted, unless the data source has a deletion-detection
   policy (native blob soft delete). Delete that search document by hand, or
-  reset the indexer and run it again.
+  reset the indexer and run it again. The [indexer trigger](#azure-ai-search-indexer)
+  only runs the indexer; it never resets one.
 
 **Rolling back to an older build.** An older build reads only the old key.
 It would find no manifest there and refuse the run (F21: first run against a

@@ -65,6 +65,10 @@ class LastRunSummary(BaseModel):
     # `refused` repeats every tick until the re-chunk is run by hand
     # (RUNBOOK: changing chunk geometry on the llm-module sink).
     rechunk: str | None = None
+    # The run line's `indexer_trigger=`: disabled / not_needed / pending /
+    # triggered / already_running / failed. The last two stay pending and the
+    # next run asks again; null when unknown.
+    indexer_trigger: str | None = None
 
 
 class ExportScheduleSummary(BaseModel):

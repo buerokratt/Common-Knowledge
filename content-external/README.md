@@ -61,7 +61,7 @@ it — see the note in the table below.
 |---|---|---|
 | `CONTENT_WORK_DIR` | **yes — no default** | Path to this service's own working volume — holds the run lock, the deletion journal, the last-run record and the dead-letter record (`_dead_letter/`). Must never be under a `scrapped-data` tree (rule 1), asserted at startup against both the configured value and its resolved real path. There is deliberately no fallback: one would let a deployment that forgot this variable write to a path that is not the mounted volume and keep running. Compose and the chart both set `/var/lib/content-external` |
 | `CKB_RUUTER_INTERNAL` | **yes**, from `constants.ini` (no default in code) | CKB's internal Ruuter, project layer included (`http://ruuter-internal:8089/ckb`). The only way this service reaches CKB's database: the export timer calls `/pipeline/content-export` on each tick and `/pipeline/content-export-status` at startup and every poll ([Schedule](#schedule)), and every read goes through the `content-external/*` flows ([Reading CKB](#reading-ckb-through-ruuter-internal)). Startup refuses without it. Compose and the chart mount `constants.ini` at `/app/constants.ini`; an environment variable of the same name overrides it |
-| `CKB_VAULT` | from `constants.ini` (no default in code); required for an Azure destination, an Azure manifest store, or `llm_module` | Vault's address, as for cleaning. Startup refuses a configuration that reads Vault without it |
+| `CKB_VAULT` | from `constants.ini` (no default in code); required for an Azure destination, an Azure manifest store, `llm_module`, or the indexer trigger | Vault's address, as for cleaning. Startup refuses a configuration that reads Vault without it |
 | `VAULT_TOKEN_PATH` / `VAULT_SECRET_PATH` | `VAULT_SECRET_PATH` required for an Azure destination or explicit Azure manifest store | Vault Agent sidecar (`vault-agent-content`); one agent token serves both the llm-module credential (`LLM_MODULE_VAULT_SECRET_PATH`) and the Azure credential, each read afresh on every use. `VAULT_SECRET_PATH` has no default; the Azure secret path is `blob/connections/azure_blob/content` |
 | `CONTENT_SINK` | no (default `object_store`) | `object_store` \| `llm_module` — resolved once, in one factory, at run start |
 | `EXPORT_PAGE_SIZE` | no (default `1000`, `1`–`5000`) | Documents per keyset page. Startup refuses more than 5,000 (`MAX_EXPORT_PAGE_SIZE` in `exporter/services/ckb_ruuter.py`): the `content-external/export-documents` flow buffers at most 8 MB of a page (its `limit:`), and a larger page would fail every run with HTTP 500. To go higher, raise the flow's `limit:` and that constant together. Enumeration still returns the complete list or fails. The default comes from the 50k comparison of 1,000 / 5,000 / 20,000 in [RUNBOOK.md](RUNBOOK.md#with-pagination--measured-2026-10-21). |
@@ -71,6 +71,8 @@ it — see the note in the table below.
 | `CKB_S3_CONNECT_TIMEOUT` / `CKB_S3_READ_TIMEOUT` | no (defaults `5` / `60`, seconds, greater than `0`) | Timeouts for each attempt to read from CKB's own bucket. Throttles, 5xx, connection errors and timeouts are retried by botocore's standard mode, up to 3 attempts in all (F8); a read that still fails fails the run, and the next tick is the retry |
 | `CHUNK_PROFILE` | required for `llm_module`; optional for `object_store` (default `azure_native`) | Chunk geometry preset: `azure_native` (target 1200 / overlap 200 / min 200 / max 2000 chars) or `compact` (450 / 80 / 120 / 700). Overlap is capped at min − 1 so no chunk can fall wholly inside the one before it, which makes `azure_native`'s effective overlap 199. Pinned per deployment alongside the sink, because whoever embeds the chunks decides what fits: on `llm_module` a chunk over the embedder's token budget is silently truncated. An unknown name is refused at startup. Changing it re-chunks the whole corpus on the next run via the chunker fingerprint — and on `llm_module` re-embeds it, so do it as an announced, operator-driven run. A new preset is a reviewed row in `exporter/core/constants.py`, never four separate settings |
 | `CONTENT_EXTERNAL_STORE_BACKEND` | no (default `s3`) | `s3` \| `azure_blob` — backend beneath the `object_store` sink |
+| `AZURE_SEARCH_VAULT_SECRET_PATH` | no (default empty: off) | Switches on the [Azure AI Search indexer trigger](#azure-ai-search-indexer). Names the Vault KV v2 secret holding `service_name`, `indexer_name` and `admin_key` (compose and `vault/init.sh`: `content-external/azure_search`), read through `VAULT_TOKEN_PATH` on every trigger. Startup refuses it unless the destination is `object_store` + `azure_blob` |
+| `AZURE_SEARCH_ENDPOINT` | from `constants.ini` (no default in code); required while `AZURE_SEARCH_VAULT_SECRET_PATH` is set | The search service's address, as a template: `https://{service_name}.search.windows.net`, with `{service_name}` filled from the secret. Without the placeholder the value is used as it stands (a sovereign cloud's host, a test double) |
 | `AZURE_STORAGE_CONTAINER` | **required** for a run on `object_store` + `azure_blob`, no default | Existing destination container. A run without it refuses, naming the variable. An explicit Azure manifest store instead uses `MANIFEST_STORE_BUCKET` |
 | `EXTERNAL_S3_ENDPOINT_URL` / `EXTERNAL_S3_BUCKET_NAME` | for a run on `object_store` + `s3` | The destination: any S3-compatible endpoint (SeaweedFS, MinIO, AWS), chosen by URL alone. Path-style addressing. Not checked at startup, so `/health` comes up before a destination exists. A run refuses and names every missing variable |
 | `EXTERNAL_S3_ACCESS_KEY_ID` / `EXTERNAL_S3_SECRET_ACCESS_KEY` | for a run on `object_store` + `s3` | The destination's **own** credentials. They are passed to boto3 explicitly and never come from its default chain, which would pick up `AWS_*`: those are CKB's read-only keys and are never used to write (rule 6). A blank value is refused rather than defaulted. They need `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:ListBucket` on the destination bucket: every delete first HEADs the key to tell `deleted` from `missing`, and HEAD is authorised as a GET. Without `ListBucket`, a missing key answers 403 and is reported as an error, never as absent. The bucket must not be CKB's own (`S3_BUCKET_NAME` on `S3_ENDPOINT_URL`), and no prefix may contain a `scrapped-data` segment (rule 1). In the chart the credentials come from a Secret (`contentExternal.externalStore.secret`) |
@@ -134,6 +136,63 @@ yet against a real Azure account. Deletes are unverified there: Azurite
 rejects Blob Batch requests, and the Azure store always deletes in batches,
 so check the first real delete in staging (a refused delete waits in the
 drain journal, it is never lost).
+
+### Azure AI Search indexer
+
+The search index over the destination container only catches up once its
+indexer runs. With `AZURE_SEARCH_VAULT_SECRET_PATH` set, every run that
+changed the container asks Azure to run it (`POST
+/indexers/{indexer_name}/run`, answered 202). That covers:
+
+- an export that published, deleted or stale-swept a document;
+- a drain that deleted one;
+- a purge;
+- a `reconcile --repair` that removed an orphaned tail.
+
+A run that changed nothing asks nothing.
+
+How it behaves:
+
+- **Retried on the next run.** Before asking Azure, the run writes
+  `{CONTENT_WORK_DIR}/indexer_trigger_pending`, and only a 202 removes it. A
+  trigger that failed (Vault or the search service unreachable, a refused
+  key) or met an indexer already running (409) stays pending. The next run
+  asks again, even an `unchanged` export. An export that failed after
+  publishing only marks the need; the next completed run triggers.
+- **Never changes a run's outcome.** It runs after the work, still under the
+  run lock. The result is the run line's `indexer_trigger=` field, also in
+  `last_run.json`, `/health` and each operation's report:
+
+  | Value | Meaning |
+  |---|---|
+  | `disabled` | `AZURE_SEARCH_VAULT_SECRET_PATH` is not set |
+  | `not_needed` | Nothing changed and nothing was pending |
+  | `pending` | The run failed; the next completed run triggers |
+  | `triggered` | Azure accepted the request |
+  | `already_running` | Stays pending; the next run asks again |
+  | `failed` | Stays pending; the next run asks again |
+
+- **Read fresh each time.** The secret (`service_name`, the name only, not
+  the URL; `indexer_name`; `admin_key`, an **admin** key, since a query key
+  cannot run an indexer) is read from Vault on every trigger and never
+  cached, so a rotated key is picked up without a restart. The address comes
+  from `AZURE_SEARCH_ENDPOINT` in `constants.ini`. 429 and 5xx answers are
+  retried briefly, and the key is never logged.
+
+How each deployment switches it on:
+
+- **Compose:** set `AZURE_SEARCH_VAULT_SECRET_PATH=content-external/azure_search`
+  in the root `.env`, beside the Azure Blob settings, and replace the
+  `REPLACE_ME` placeholders `vault/init.sh` seeded at that path.
+- **Helm:** set
+  `contentExternal.azure.searchVaultSecretPath=content-external/azure_search`.
+  Rendering refuses it on `storeBackend: s3`.
+
+The indexer, its data source (`{CONTENT_EXTERNAL_PREFIX}/agencies/`) and its
+index must already exist; this service only runs the indexer. For a deletion
+to leave the index too, the data source needs a deletion-detection policy
+(native blob soft delete). Without one, a deleted blob's search document
+stays even after the indexer runs ([RUNBOOK.md](RUNBOOK.md#azure-ai-search-indexer)).
 
 ### Reading CKB's bucket
 

@@ -84,6 +84,14 @@ spec:
               value: {{ .Values.contentExternal.azure.container | quote }}
             - name: VAULT_SECRET_PATH
               value: {{ .Values.contentExternal.azure.vaultSecretPath | quote }}
+            {{- with .Values.contentExternal.azure.searchVaultSecretPath }}
+            # The Azure AI Search indexer trigger: a run that changed the
+            # container asks the indexer to run. Its address is
+            # AZURE_SEARCH_ENDPOINT in constants.ini; its names and admin key
+            # are in this Vault secret.
+            - name: AZURE_SEARCH_VAULT_SECRET_PATH
+              value: {{ . | quote }}
+            {{- end }}
             {{- end }}
             {{- if $va.enabled }}
             # L11: the token the sidecar below keeps fresh, read on every

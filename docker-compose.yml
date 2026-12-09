@@ -657,6 +657,13 @@ services:
       # service's own agent token. Unused while the backend is s3.
       - VAULT_TOKEN_PATH=/agent/out/token
       - VAULT_SECRET_PATH=blob/connections/azure_blob/content
+      # The Azure AI Search indexer trigger: off while empty. Staging sets, in
+      # its .env, AZURE_SEARCH_VAULT_SECRET_PATH=content-external/azure_search
+      # (with the azure_blob settings above), after replacing the REPLACE_ME
+      # placeholders vault/init.sh seeded there. Every run that changed the
+      # container then asks the indexer to run; the address is
+      # AZURE_SEARCH_ENDPOINT in constants.ini.
+      - AZURE_SEARCH_VAULT_SECRET_PATH=${AZURE_SEARCH_VAULT_SECRET_PATH:-}
     # s3 does not use Vault; an azure_blob run without a token fails with ConfigurationError.
     networks:
       - bykstack

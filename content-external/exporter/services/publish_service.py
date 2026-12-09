@@ -140,6 +140,12 @@ an unchanged document is never re-sent and keeps an old synced_at while
 being live. It never changes the outcome. A sink without one reports
 `not_supported`; Stage J's ordinal tail sweep (J5) is the listable sinks'.
 
+THE SEARCH INDEXER runs after the run, still under the lock, when
+AZURE_SEARCH_VAULT_SECRET_PATH is set: a run that changed the destination, or
+any completed run while an earlier trigger is still pending, asks Azure AI
+Search to run the indexer over the container (services/search_indexer.py).
+It never changes the outcome; `indexer_trigger=` reports what it did.
+
 A PENDING RE-CHUNK (L18) on a sink that declares rechunk_requires_ack fails
 the run before Gate 1, having sent nothing, unless the CLI passed
 --accept-rechunk: on the llm-module sink a fingerprint change is a full
@@ -214,6 +220,7 @@ from exporter.services.run_state import (
     RunStateStore,
     utc_now_iso,
 )
+from exporter.services.search_indexer import IndexerTrigger
 from exporter.sinks.base import (
     ContentSink,
     NotSupported,
@@ -442,6 +449,7 @@ class PublishCoordinator:
         run_state: RunStateStore | None = None,
         clock: Callable[[], str] = utc_now_iso,
         stale_sweep_enabled: bool = False,
+        indexer: IndexerTrigger | None = None,
     ) -> None:
         if manifests.sink_id != sink.sink_id:
             raise ValueError(
@@ -470,6 +478,7 @@ class PublishCoordinator:
         self._run_state = run_state
         self._clock = clock
         self._stale_sweep_enabled = stale_sweep_enabled
+        self._indexer = indexer
 
     @property
     def agency_id(self) -> str:
@@ -526,6 +535,10 @@ class PublishCoordinator:
                         accept_existing_content=accept_existing_content,
                         accept_rechunk=accept_rechunk,
                     )
+                    # Still under the lock, so the next run cannot write to
+                    # the destination between this run's changes and the
+                    # indexer being asked to pick them up.
+                    report = self._trigger_indexer(report)
                     # Recorded while the lock is still held: once it is free
                     # the next run may start, and its record must not race
                     # this one's. A `busy` can still interleave; it is only
@@ -768,6 +781,30 @@ class PublishCoordinator:
             **_outcome_fields(progress),
         )
         return self._sweep_stale(report, manifest, progress)
+
+    # -- after the run: the search indexer ---------------------------------
+
+    def _trigger_indexer(self, report: RunReport) -> RunReport:
+        """Ask the search index over the destination to catch up when this
+        run changed it, or an earlier trigger is still pending.
+
+        A `success` that published, deleted or swept something changed the
+        destination. An `unchanged` run changed nothing but retries a pending
+        trigger. A `failed` run that published something before it failed
+        only marks the need: the next completed run triggers. Never changes
+        the outcome (services/search_indexer.py)."""
+        if self._indexer is None:
+            return report
+        published = report.upsert_outcomes.get(UpsertStatus.PUBLISHED.value, 0)
+        changed = (
+            published > 0 or report.deleted_count > 0 or report.stale_swept_count > 0
+        )
+        outcome = self._indexer.after_run(
+            report.run_id,
+            changed=changed,
+            committed=report.outcome in ("success", "unchanged"),
+        )
+        return replace(report, indexer_trigger=outcome)
 
     # -- after the commit: the stale sweep (L10) ---------------------------
 
@@ -1514,6 +1551,7 @@ class PublishCoordinator:
             dead_lettered=report.dead_lettered_count,
             stale_sweep=report.stale_sweep,
             rechunk=report.rechunk,
+            indexer_trigger=report.indexer_trigger,
         )
         if self._run_state is not None:
             self._run_state.record(
@@ -1526,6 +1564,7 @@ class PublishCoordinator:
                 stale_sweep=report.stale_sweep,
                 stale_swept_count=report.stale_swept_count,
                 rechunk=report.rechunk,
+                indexer_trigger=report.indexer_trigger,
             )
 
 

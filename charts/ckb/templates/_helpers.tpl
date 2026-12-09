@@ -128,7 +128,12 @@ What it refuses, and why:
   annotation. The credential is read through the agent's token, so every
   run would fail with ConfigurationError;
 - a rendered name also set in env or extraEnv. Two values would win or lose
-  by list order.
+  by list order;
+- azure.searchVaultSecretPath (the Azure AI Search indexer trigger) without
+  azure_blob. The indexer reads the Azure container, and the service refuses
+  to start with it on any other backend. AZURE_SEARCH_VAULT_SECRET_PATH is
+  then a rendered name too, and with azure_blob already requiring a Vault
+  agent, its key is read through the same token.
 */}}
 {{- define "ckb.contentExternal.storeBackend" -}}
 {{- $ce := .Values.contentExternal -}}
@@ -136,7 +141,10 @@ What it refuses, and why:
 {{- if not (has $backend (list "s3" "azure_blob")) -}}
 {{- fail (printf "contentExternal.storeBackend must be s3 or azure_blob, got %q" $backend) -}}
 {{- end -}}
-{{- $rendered := list "CONTENT_EXTERNAL_STORE_BACKEND" -}}
+{{- $rendered := list "CONTENT_EXTERNAL_STORE_BACKEND" "AZURE_SEARCH_VAULT_SECRET_PATH" -}}
+{{- if and ($ce.azure).searchVaultSecretPath (ne $backend "azure_blob") -}}
+{{- fail "contentExternal.azure.searchVaultSecretPath (the Azure AI Search indexer trigger) needs contentExternal.storeBackend=azure_blob: the indexer reads the Azure container, and the service refuses to start with it on any other backend." -}}
+{{- end -}}
 {{- if eq $backend "azure_blob" -}}
 {{- $rendered = concat $rendered (list "AZURE_STORAGE_CONTAINER" "VAULT_SECRET_PATH") -}}
 {{- if not ($ce.azure).container -}}

@@ -368,6 +368,11 @@ class RunReport:
     rechunk: str | None = None
     # How the run was asked for: --accept-rechunk (L18).
     accepted_rechunk: bool = False
+    # After the work, still under the lock: whether the search index over
+    # the destination was asked to catch up. "disabled", "not_needed",
+    # "pending", "triggered", "already_running" or "failed"; the last two
+    # stay pending and the next run asks again. Never changes the outcome.
+    indexer_trigger: str = "disabled"
 
     def __post_init__(self) -> None:
         _freeze_fields(self, "skipped_reasons", "upsert_outcomes", "publish_failures")

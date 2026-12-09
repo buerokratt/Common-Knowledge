@@ -282,6 +282,8 @@ Vault. Compose cannot test this: it always runs its own Vault.
 
    ```hcl
    path "secret/data/<prefix>/blob/connections/azure_blob/content" { capabilities = ["read"] }
+   # Only with the Azure AI Search indexer trigger (2.5):
+   path "secret/data/<prefix>/content-external/azure_search" { capabilities = ["read"] }
    # Only for the llm-module sink (appendix):
    path "secret/data/<prefix>/content-external/llm_module" { capabilities = ["read"] }
    ```
@@ -338,6 +340,10 @@ Vault. Compose cannot test this: it always runs its own Vault.
 - For the llm-module sink, also set
   `LLM_MODULE_VAULT_SECRET_PATH=<prefix>/content-external/llm_module` in the
   same `extraEnv` list.
+- For the indexer trigger (2.5), set
+  `--set contentExternal.azure.searchVaultSecretPath=<prefix>/content-external/azure_search`,
+  not an `extraEnv` entry: the chart renders that variable itself and refuses
+  a second definition.
 
 **Check it** before Step 5. The agent must have logged in and written a token
 (Step 5.3). The secret must also be readable with that token from the exporter
@@ -358,6 +364,56 @@ starts but the agent writes no token, read the agent's log
 (`kubectl -n <namespace> logs deploy/content-external -c vault-agent`). An
 AppRole login error such as `invalid role ID` or `invalid secret id` means the
 Secret holds another role's credentials, or names a different AppRole mount.
+
+### 2.5 Optional — the Azure AI Search indexer secret
+
+Skip this unless every run that changes the container should also run the
+search indexer over it ([README](../README.md#azure-ai-search-indexer)).
+
+**First, in Azure,** create the indexer, its data source and its index.
+content-external only runs the indexer and never creates one.
+
+- **Data source folder:** `<CONTENT_EXTERNAL_PREFIX>/agencies/` (for example
+  `content/agencies/`), never the container root. See the
+  [RUNBOOK](../RUNBOOK.md#manifest-location-temporary).
+- **Deletion detection:** give the data source a deletion-detection policy
+  (native blob soft delete, switched on for the storage account). Without
+  it, a document content-external deletes stays in the index.
+
+**The secret** lives at `secret/content-external/azure_search`, or
+`secret/<prefix>/content-external/azure_search` on the central Vault. It
+holds three keys:
+
+| Key | Value |
+| --- | --- |
+| `service_name` | The search service's **name**, for example `ckb-search`, not its URL |
+| `indexer_name` | The indexer's name |
+| `admin_key` | An **admin** key; a query key cannot run an indexer |
+
+```bash
+docker compose exec -e VAULT_TOKEN=<token> vault \
+  vault kv put secret/content-external/azure_search \
+    service_name=<name> indexer_name=<indexer> admin_key=<admin key>
+```
+
+`vault/init.sh` seeds the path with `REPLACE_ME` placeholders, which a
+trigger refuses. `content-external-policy` already grants it
+(`secret/data/content-external/*`), so on CKB's own Vault there is no policy
+change. On the central Vault, ask for the extra path in 2.4 item 3.
+
+**Then switch it on:**
+
+- **Compose:** `AZURE_SEARCH_VAULT_SECRET_PATH=content-external/azure_search`
+  in the root `.env`.
+- **Helm:** `--set contentExternal.azure.searchVaultSecretPath=content-external/azure_search`.
+  It needs `storeBackend=azure_blob`; rendering refuses it otherwise.
+
+The address is `AZURE_SEARCH_ENDPOINT` in `constants.ini`,
+`https://{service_name}.search.windows.net`; leave it as it is on the public
+cloud. The pod needs egress to `*.search.windows.net`.
+
+**Check it:** the next run that changes something logs
+`indexer_trigger=triggered`.
 
 ## Step 3 — Read access to CKB's own bucket
 
@@ -925,6 +981,7 @@ names or exposes that service differently.
 | `CKB_RESQL` | `http://resql-ckb:8090/ckb` | ruuter-internal | The `content-external/*` read flows and `list_agencies`. Helm: must match `resqlCkb.nameOverride` and its port |
 | `CKB_USERS_RESQL` | `http://resql-users:8087/users` | ruuter-internal | The toggle read. Supplied by the surrounding Bürokratt deployment, not this chart (blocker 10) |
 | `BUROKRATT_CHATBOT_WIDGET_DOMAIN_ID` | empty | ruuter-internal | Which chatbot widget's toggle gates the export ([Step 7](#step-7--enable-the-schedule)). Helm: `ruuterInternal.chatbotWidgetDomainId`, no file edit |
+| `AZURE_SEARCH_ENDPOINT` | `https://{service_name}.search.windows.net` | content-external | The search indexer trigger ([2.5](#25-optional--the-azure-ai-search-indexer-secret)); `{service_name}` comes from the Vault secret. Read only while the trigger is on. Change it only for a sovereign cloud |
 
 ruuter-internal and content-external read the file only at startup. On
 Compose restart them after a change; on Helm the `checksum/constants`
@@ -968,6 +1025,7 @@ line of the `content-external` service; on Helm, add it to
 | `SINK_FAILURE_ABORT_THRESHOLD` | `25` | Consecutive permanent publish failures before the run aborts |
 | `CONTENT_EXTERNAL_PREFIX` | `content` | Key prefix inside the container |
 | `EXTERNAL_S3_*` | empty | S3 destination only; not read on Azure |
+| `AZURE_SEARCH_VAULT_SECRET_PATH` | empty (off) | The search indexer trigger ([2.5](#25-optional--the-azure-ai-search-indexer-secret)): `content-external/azure_search`. Compose: `.env`. Helm: `azure.searchVaultSecretPath`, **not** `extraEnv` (the chart refuses it there) |
 
 ## Appendix — the llm-module sink instead
 
@@ -1018,4 +1076,5 @@ above:
 - [ ] Within one poll interval of switching the toggle OFF, `export_schedule.state` is `active` and `last_run` shows an export; within one of switching it ON, `inactive` and no further ticks
 - [ ] Drain and reconcile enabled; destructive flags on after a dry cycle
 - [ ] First real delete confirmed in Azure (no unresolved deletes; drain `still_unresolved=0`)
+- [ ] Indexer trigger (optional, 2.5): indexer, data source on `<prefix>/agencies/` with deletion detection, and index exist; `content-external/azure_search` holds an admin key; a run logs `indexer_trigger=triggered` and the indexer's history shows the run
 - [ ] Alerts agreed with ops

@@ -71,6 +71,7 @@ _RESERVED = frozenset(
         "dead_lettered",
         "stale_sweep",
         "rechunk",
+        "indexer_trigger",
         *(f"{_UPSERT_PREFIX}{outcome}" for outcome in UPSERT_OUTCOMES),
     }
 )
@@ -104,6 +105,7 @@ def format_run_line(
     dead_lettered: int = 0,
     stale_sweep: str = "disabled",
     rechunk: str | None = None,
+    indexer_trigger: str = "disabled",
 ) -> str:
     """Render the terminal line. Pure — no logging, so it is testable.
 
@@ -140,6 +142,9 @@ def format_run_line(
         "stale_sweep": scrub_value(stale_sweep),
         # L18: `refused` means a re-chunk is waiting for an operator.
         "rechunk": scrub_value(rechunk) if rechunk else "-",
+        # Whether the search index was asked to catch up. `failed` and
+        # `already_running` stay pending; the next run asks again.
+        "indexer_trigger": scrub_value(indexer_trigger),
     }
     for bucket in DIFF_BUCKETS:
         fields[f"{_COUNT_PREFIX}{bucket}"] = str(int(counts.get(bucket, 0)))
@@ -166,6 +171,7 @@ def log_run_outcome(
     dead_lettered: int = 0,
     stale_sweep: str = "disabled",
     rechunk: str | None = None,
+    indexer_trigger: str = "disabled",
 ) -> str:
     """Emit the terminal line once, and return it.
 
@@ -187,6 +193,7 @@ def log_run_outcome(
         dead_lettered=dead_lettered,
         stale_sweep=stale_sweep,
         rechunk=rechunk,
+        indexer_trigger=indexer_trigger,
     )
     logger.error(line) if outcome == "failed" else logger.info(line)
     return line

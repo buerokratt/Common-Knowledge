@@ -633,7 +633,7 @@ def patch_wiring(
         )
 
     def build_context(
-        _settings: object, *, agency_id: str, run_id: str
+        _settings: object, *, agency_id: str, run_id: str, work_dir: Path
     ) -> DeletionContext:
         assert agency_id == sink.agency_id
         return DeletionContext(

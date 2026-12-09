@@ -80,6 +80,7 @@ from exporter.services.operations import (
     run_operation,
 )
 from exporter.services.run_state import utc_now_iso
+from exporter.services.search_indexer import IndexerTrigger
 from exporter.sinks.base import ContentSink, DocumentProbe
 
 __all__ = ["DRIFT_CATEGORIES", "NoManifestToReconcileError", "Reconciler"]
@@ -98,6 +99,15 @@ DRIFT_CATEGORIES = (
 class NoManifestToReconcileError(RuntimeError):
     """No committed manifest: there is nothing to compare the destination
     with, and a missing manifest is never read as an empty one."""
+
+
+def _reconcile_changed(report: ReconcileReport) -> bool:
+    """Whether the search index has something to catch up on: an orphaned
+    tail removed, or a repair that failed and may have removed some first.
+    A reconcile without --repair only reads."""
+    if report.outcome == "failed":
+        return report.repair
+    return report.tails_repaired > 0
 
 
 @dataclass
@@ -128,6 +138,7 @@ class Reconciler:
         work_dir: Path,
         state: OperationStateStore | None = None,
         clock: Callable[[], str] = utc_now_iso,
+        indexer: IndexerTrigger | None = None,
     ) -> None:
         if manifests.sink_id != sink.sink_id:
             raise ValueError(
@@ -138,6 +149,7 @@ class Reconciler:
         self._work_dir = work_dir
         self._state = state
         self._clock = clock
+        self._indexer = indexer
 
     @property
     def agency_id(self) -> str:
@@ -167,6 +179,8 @@ class Reconciler:
             on_busy=lambda: report("busy"),
             on_error=lambda exc: report("failed", error_type=type(exc).__name__),
             state=self._state,
+            indexer=self._indexer,
+            changed=_reconcile_changed,
         )
 
     def _reconcile(

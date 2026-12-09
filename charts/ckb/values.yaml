@@ -746,10 +746,20 @@ contentExternal:
   # Blob and Vault"), the container already exists (this service never
   # creates one), and the bootstrap follows content-external/RUNBOOK.md,
   # "First deployment (bootstrap)". The manifest lives in the container too.
+  #
+  # azure.searchVaultSecretPath switches on the Azure AI Search indexer
+  # trigger: every run that changed the container then asks the indexer over
+  # it to run. Empty (the default) leaves it off. Set it to the Vault path
+  # holding service_name, indexer_name and admin_key, e.g.
+  #   --set contentExternal.azure.searchVaultSecretPath=content-external/azure_search
+  # azure_blob only: rendering refuses it on s3. The address is
+  # AZURE_SEARCH_ENDPOINT in constants.ini (content-external/RUNBOOK.md,
+  # "Azure AI Search indexer").
   storeBackend: s3
   azure:
     container: ""
     vaultSecretPath: "blob/connections/azure_blob/content"
+    searchVaultSecretPath: ""
   # L11's credential path for an llm_module deployment — see the comment
   # above. Empty for an s3 object_store, which needs no Vault.
   podAnnotations: {}
