@@ -2,26 +2,31 @@
 
 The destination is an ObjectStoreSink over an in-memory store, populated by
 the real coordinator; drift is staged by editing the store underneath it. The
-narrower scopes run the same reconciler against a RecordingSink over the same
-store, with the listing (and then the read-back) declared away — the
+object-store sink keeps no record object: every chunk carries the record and
+chunk 00000 stands in for it, so "the record" below is that chunk. The
+narrower scopes run the same reconciler against an ObjectStoreSink over the
+same store with the listing (and then the read-back) declared away — the
 capability, not the sink class, is what decides the scope.
 """
 
 import json
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from exporter.services.locking import run_lock
 from exporter.sinks.base import SinkCapabilities
-from exporter_fakes import FULL_SINK_CAPABILITIES, RecordingSink, StoredObject
+from exporter.sinks.object_store_sink import ObjectStoreSink
+from exporter_fakes import StoredObject
 from exporter_ops_world import (
     AGENCY,
+    PREFIX,
     OpsWorld,
     chunk_key,
     documents_prefix,
-    metadata_key,
+    record_key,
     text,
 )
 
@@ -46,8 +51,8 @@ def _copy_chunk(world: OpsWorld, document_id: str, to_ordinal: int) -> str:
 
 
 def _declare(world: OpsWorld, document_id: str, chunk_count: int) -> None:
-    """Rewrite the destination record's own chunk_count."""
-    key = metadata_key(document_id)
+    """Rewrite the destination record's own chunk_count (on chunk 00000)."""
+    key = record_key(document_id)
     stored = world.store.objects[key]
     record = json.loads(stored.payload)
     record["chunk_count"] = chunk_count
@@ -75,14 +80,14 @@ def test_a_destination_that_matches_the_manifest_is_clean(world: OpsWorld) -> No
 
 
 def test_each_category_of_drift_is_counted_and_named(world: OpsWorld) -> None:
-    world.publish(("gone", text(3)), ("no-record", text(3)), ("gap", text(12)))
+    world.publish(("gone", text(3)), ("no-record", text(30)), ("gap", text(30)))
+    assert min(_count(world, "no-record"), _count(world, "gap")) >= 2
     for key in world.keys_of("gone"):
         del world.store.objects[key]
-    del world.store.objects[metadata_key("no-record")]
-    del world.store.objects[chunk_key("gap", 0)]
-    world.store.objects[metadata_key("ghost")] = world.store.objects[
-        metadata_key("gap")
-    ]
+    # The record is chunk 00000, so losing it is also a gap.
+    del world.store.objects[record_key("no-record")]
+    del world.store.objects[chunk_key("gap", 1)]
+    world.store.objects[record_key("ghost")] = world.store.objects[record_key("gap")]
 
     report = world.reconcile()
 
@@ -93,13 +98,26 @@ def test_each_category_of_drift_is_counted_and_named(world: OpsWorld) -> None:
         report.chunk_gaps,
         report.unrecorded_documents,
         report.orphan_tail_documents,
-    ) == (1, 1, 1, 1, 0)
+    ) == (1, 1, 2, 1, 0)
     assert report.drift_ids == {
         "missing_documents": ("gone",),
         "record_missing": ("no-record",),
-        "chunk_gaps": ("gap",),
+        "chunk_gaps": ("gap", "no-record"),
         "unrecorded_documents": ("ghost",),
     }
+
+
+def test_a_document_with_no_chunks_is_not_missing(world: OpsWorld) -> None:
+    """The record lives in the chunks, so a document with none leaves nothing
+    at the destination — which is exactly what it published."""
+    world.publish(("d1", text(3)), ("empty", ""))
+    assert _count(world, "empty") == 0
+    assert world.keys_of("empty") == []
+
+    report = world.reconcile()
+
+    assert report.outcome == "clean"
+    assert report.missing_documents == 0
 
 
 def test_an_orphan_tail_is_reported_and_left_without_repair(
@@ -156,8 +174,8 @@ def test_a_record_whose_count_cannot_be_read_is_never_repaired(
 ) -> None:
     world.publish(("d1", text(12)))
     orphan = _copy_chunk(world, "d1", _count(world, "d1"))
-    stored = world.store.objects[metadata_key("d1")]
-    world.store.objects[metadata_key("d1")] = replace(stored, payload=b"not json")
+    stored = world.store.objects[record_key("d1")]
+    world.store.objects[record_key("d1")] = replace(stored, payload=b"not json")
 
     report = world.reconcile(repair=True)
 
@@ -173,10 +191,12 @@ def test_listing_entries_that_are_not_records_or_chunks_are_ignored(
     stray object are not chunks, and a sweep that counted them would delete
     live content."""
     world.publish(("d1", text(12)))
-    stray = world.store.objects[metadata_key("d1")]
+    stray = world.store.objects[record_key("d1")]
     world.store.objects[documents_prefix("d1") + "/chunks/"] = stray
     world.store.objects[documents_prefix("d1") + "/chunks/7.json"] = stray
     world.store.objects[documents_prefix("d1") + "/notes.txt"] = stray
+    # A record object from the earlier layout is a stray too.
+    world.store.objects[documents_prefix("d1") + "/metadata.json"] = stray
 
     assert world.reconcile(repair=True).outcome == "clean"
     assert _deletes(world) == []
@@ -226,8 +246,8 @@ def test_a_refused_orphan_tail_is_left_to_the_next_repair_not_the_export(
 
 def test_an_unrecorded_document_is_reported_never_repaired(world: OpsWorld) -> None:
     world.publish(("d1", text(3)))
-    ghost = metadata_key("ghost")
-    world.store.objects[ghost] = world.store.objects[metadata_key("d1")]
+    ghost = record_key("ghost")
+    world.store.objects[ghost] = world.store.objects[record_key("d1")]
 
     report = world.reconcile(repair=True)
 
@@ -239,19 +259,32 @@ def test_an_unrecorded_document_is_reported_never_repaired(world: OpsWorld) -> N
 # --- narrower scopes --------------------------------------------------------
 
 
+class _DeclaresLess(ObjectStoreSink):
+    """An ObjectStoreSink that declares some of its capabilities away, while
+    the store underneath could still do them."""
+
+    def __init__(self, declared: dict[str, bool], **kwargs: Any) -> None:  # noqa: ANN401
+        super().__init__(**kwargs)
+        self._declared = declared
+
+    @property
+    def capabilities(self) -> SinkCapabilities:
+        return replace(super().capabilities, **self._declared)
+
+
 def _narrow(world: OpsWorld, **declared: bool) -> OpsWorld:
     """The same store and manifest, reached through a sink that declares
-    less. RecordingSink shares the object-store key layout."""
-    capabilities: SinkCapabilities = replace(FULL_SINK_CAPABILITIES, **declared)
+    less."""
     narrowed = OpsWorld(
         tmp_path=world.tmp_path,
         store=world.store,
         manifest_client=world.manifest_client,
-        sink=RecordingSink(
+        sink=_DeclaresLess(
+            declared,
+            store=world.store,
+            prefix=PREFIX,
             agency_id=AGENCY,
             sink_id="object_store",
-            store=world.store,
-            capabilities=capabilities,
         ),
     )
     return narrowed
@@ -263,7 +296,7 @@ def test_a_sink_that_reads_back_but_cannot_list_checks_the_manifest_only(
     """No drift among the manifest's documents is `clean_partial`, never
     `clean`: the ghost is at the destination, and nothing here looked."""
     world.publish(("d1", text(12)), ("d2", text(3)))
-    world.store.objects[metadata_key("ghost")] = world.store.objects[metadata_key("d1")]
+    world.store.objects[record_key("ghost")] = world.store.objects[record_key("d1")]
     reader = _narrow(world, can_list=False)
 
     report = reader.reconcile()

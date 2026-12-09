@@ -587,7 +587,9 @@ satisfied by a comparison that saw part of the destination.
   `chunk_gaps`, `orphan_tail_*`, `unrecorded_documents`.
 - `--repair`, or `RECONCILE_REPAIR_ENABLED=true` on `POST /reconcile_async`,
   removes **orphaned tail chunks only**. It does so only at `full` scope, and
-  only for a document whose record states its count. A tail is every ordinal
+  only for a document whose record states its count (on the object-store
+  sink, the record is the one every chunk carries, read from chunk `00000`).
+  A tail is every ordinal
   at or past the *larger* of that count and the manifest's, so a live chunk
   the manifest has not caught up with is never deleted. A tail the
   destination refuses (`tails_unresolved`) is retried by the next repair,
@@ -947,14 +949,14 @@ not a fault in this run.
 
 | Capability | Object-store sink | llm-module sink | Pipeline behaviour when absent |
 |---|---|---|---|
-| Per-document upsert | `metadata.json` + `chunks/NNNNN.json` | one request carrying the record + its chunks | The sink owns batching; the coordinator calls `upsert_document()` either way |
+| Per-document upsert | `chunks/NNNNN.json` only, **each carrying the document's whole record** (no separate metadata blob: a blob indexer such as Azure AI Search cannot join two blobs) | one request carrying the record + its chunks | The sink owns batching; the coordinator calls `upsert_document()` either way |
 | Deterministic addressing | blob key from `ids.py` | `chunk_id` as the point id — a contract requirement | If the far side re-keys on a content hash instead, idempotency is void |
 | `list` | yes | no | Reconcile degrades to manifest-trusted reporting; the orphan sweep uses `synced_at` instead of a listing |
 | Batch delete | s3: yes, or per-key with `EXTERNAL_S3_SUPPORTS_BATCH_DELETE=false`; azure_blob: always Blob Batch | batches of up to 500 document ids, one item each; tails by point id | `DeleteOutcome` is identical either way — a missing batch API stays a performance note |
 | Stale sweep (`STALE_SWEEP_ENABLED`) | not supported — the ordinal tail rule (Stage J) | `synced_at < run start` **and not in the manifest's keep list** (agreed: §13 q4, q12) | Reported as `stale_sweep=not_supported`; never improvised |
 | Agency delete (purge) | prefix delete | by the filterable `agency_id` (agreed: §13 q4, q11) | The purge's residue step reports `not_supported` |
 | Re-chunk (a fingerprint change) | a longer run | a full corpus **re-embed** | On the llm-module sink the run is refused until an operator passes `--accept-rechunk` (RUNBOOK) |
-| Metadata-only merge | 1 small blob write, 0 chunk writes | the record alone, merged onto every point all-or-nothing (agreed: §13 q3), **only with `LLM_MODULE_ENABLE_METADATA_MERGE=true`** | If unsupported or not enabled, `metadata_changed` degrades to a full re-push and a re-embed. Always reported, never hidden |
+| Metadata-only merge | not supported: the record is on every chunk, so a metadata change rewrites every chunk blob (counted as `metadata_full_repush_count`) | the record alone, merged onto every point all-or-nothing (agreed: §13 q3), **only with `LLM_MODULE_ENABLE_METADATA_MERGE=true`** | If unsupported or not enabled, `metadata_changed` degrades to a full re-push and a re-embed. Always reported, never hidden |
 | Atomic per document | no — publish write order provides it | when the document fits one request; a larger one is split into ordered parts, **each carrying the full record** | No chunk is ever retrievable before its document's metadata, regardless of sink |
 | Holds the manifest | yes | no | Manifest store is configured separately for `llm_module` |
 | Read-back for reconcile | via `list` | `GET` per document, listing ordinals (agreed: §13 q13). A `404` counts as "nothing held" only when its body says so | Without it, reconcile reports **"unverifiable"**. With it but no listing, the best result is **"clean_partial"**: `clean` needs a listing |
@@ -1081,9 +1083,18 @@ tests, which run it in-process with no network.
 
 What the object-store sink does and doesn't touch:
 
-- **It writes `metadata.json` before any chunk.** It deletes a document's
-  chunks before its `metadata.json`, and keeps the `metadata.json` whenever a
-  chunk delete fails.
+- **Every chunk blob is self-describing.** Each `chunks/NNNNN.json` holds the
+  document's whole record, flat (`document_id`, `source_base_id`,
+  `source_url`, the three hashes, `chunk_count`, `synced_at`, the sidecar
+  under `source`), plus `agency_id`, `chunk_id`, `ordinal`, `text` and
+  `span`. There is **no `metadata.json`**: a blob indexer reads one blob as
+  one search document and cannot join two, so a separate metadata blob would
+  only be indexed as a junk document. `chunk_id` is the natural index key.
+- **Chunk `00000` stands in for the record.** It is written first, so it
+  always carries the newest `chunk_count`. On delete, every other object
+  under the document goes first, and chunk `00000` only once they are
+  confirmed gone. It is kept whenever another delete fails. A document
+  with no chunks leaves nothing at the destination.
 - **It parses listings and never counts them.** A pseudo-directory entry
   from a gateway is ignored.
 - **`delete_agency` removes `documents/` only.** When the manifest store is

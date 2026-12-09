@@ -41,11 +41,7 @@ import pytest
 
 from exporter.core.chunking import Chunker
 from exporter.core.constants import CHUNK_PROFILES
-from exporter.core.ids import (
-    chunker_fingerprint,
-    document_chunk_key,
-    document_metadata_key,
-)
+from exporter.core.ids import chunker_fingerprint, document_chunk_key
 from exporter.core.metadata import SidecarRejection, parse_sidecar
 from exporter.core.schemas import (
     AgencyWatermark,
@@ -305,9 +301,12 @@ def empty_prefix(store: ExternalStoreClient, prefix: str) -> None:
 
 
 class RecordingSink(ContentSink):
-    """A minimal ContentSink over an InMemoryStore, using the real key
-    builders. Meets F3 by writing the record before any chunk, and F4 by
-    deleting chunks before the record."""
+    """A minimal ContentSink over an InMemoryStore: a generic sink with a
+    separate record object, for testing the coordinator's contract (merge,
+    F3, F4) rather than the object-store sink's layout, which has no record
+    object. Chunks use the real key builder; the record sits beside them as
+    metadata.json. Meets F3 by writing the record before any chunk, and F4
+    by deleting chunks before the record."""
 
     PREFIX = "content"
 
@@ -328,13 +327,17 @@ class RecordingSink(ContentSink):
         return self._capabilities
 
     def _metadata_key(self, document_id: str) -> str:
-        return document_metadata_key(self.PREFIX, self.agency_id, document_id)
+        return f"{self._document_prefix(document_id)}metadata.json"
 
     def _chunk_key(self, document_id: str, ordinal: int) -> str:
         return document_chunk_key(self.PREFIX, self.agency_id, document_id, ordinal)
 
+    def _document_prefix(self, document_id: str) -> str:
+        chunk_key = self._chunk_key(document_id, 0)
+        return chunk_key[: chunk_key.index("/chunks/") + 1]
+
     def _chunk_prefix(self, document_id: str) -> str:
-        return self._metadata_key(document_id).rsplit("/", 1)[0] + "/chunks/"
+        return f"{self._document_prefix(document_id)}chunks/"
 
     def _chunk_ordinals(self, document_id: str) -> list[int]:
         # Parse, never count: a gateway may list pseudo-directory entries (D12).

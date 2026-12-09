@@ -22,7 +22,6 @@ import hashlib
 from exporter.core.constants import (
     CHUNKER_VERSION,
     DOCUMENT_CHUNK_BLOB_KEY_TEMPLATE,
-    DOCUMENT_METADATA_BLOB_KEY_TEMPLATE,
     ID_NAMESPACE,
     ID_VERSION,
     MANIFEST_BLOB_KEY_TEMPLATE,
@@ -168,17 +167,6 @@ def manifest_key(prefix: str, agency_id: str) -> str:
     """The one manifest.json for this (prefix, agency)."""
     return MANIFEST_BLOB_KEY_TEMPLATE.format(
         prefix=validate_prefix(prefix), agency_id=_segment("agency_id", agency_id)
-    )
-
-
-def document_metadata_key(prefix: str, agency_id: str, document_id: str) -> str:
-    """metadata.json sits beside chunks/, not inside it, so the metadata-only
-    publish path and the chunk-publish path own disjoint key spaces and
-    either can be replayed alone."""
-    return DOCUMENT_METADATA_BLOB_KEY_TEMPLATE.format(
-        prefix=validate_prefix(prefix),
-        agency_id=_segment("agency_id", agency_id),
-        document_id=_segment("document_id", document_id),
     )
 
 

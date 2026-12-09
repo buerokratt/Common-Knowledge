@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from exporter.api.config import Settings
-from exporter.core import ids
+from exporter.core import constants, ids
 from exporter.core.constants import (
     CHUNK_PROFILES,
     CHUNKER_VERSION,
@@ -27,7 +27,6 @@ from exporter.core.constants import (
 from exporter.core.ids import (
     chunker_fingerprint,
     document_chunk_key,
-    document_metadata_key,
     make_chunk_id,
     manifest_key,
     pending_deletions_key,
@@ -171,10 +170,6 @@ def test_version_bump_changes_the_fingerprint(
 def test_key_builders_fill_the_templates() -> None:
     assert manifest_key("content", "a1") == "content/agencies/a1/manifest.json"
     assert (
-        document_metadata_key("content", "a1", "d1")
-        == "content/agencies/a1/documents/d1/metadata.json"
-    )
-    assert (
         document_chunk_key("content", "a1", "d1", 7)
         == "content/agencies/a1/documents/d1/chunks/00007.json"
     )
@@ -191,9 +186,18 @@ def test_chunk_keys_sort_in_ordinal_order() -> None:
     assert keys == sorted(keys)
 
 
-def test_metadata_and_chunks_own_disjoint_key_spaces() -> None:
-    chunk_dir = document_chunk_key("p", "a", "d", 0).rsplit("/", 1)[0] + "/"
-    assert not document_metadata_key("p", "a", "d").startswith(chunk_dir)
+def test_a_document_has_no_metadata_blob_template() -> None:
+    """Every chunk blob carries its document's record, because a blob
+    indexer cannot join two blobs; a metadata blob beside the chunks would
+    be indexed as a document of its own. No builder means nothing can
+    write one."""
+    templates = {
+        name: value
+        for name, value in vars(constants).items()
+        if name.endswith("_KEY_TEMPLATE")
+    }
+    assert not any("metadata" in value for value in templates.values())
+    assert not hasattr(ids, "document_metadata_key")
 
 
 def test_a_multi_segment_prefix_is_accepted() -> None:
@@ -204,11 +208,11 @@ def test_a_multi_segment_prefix_is_accepted() -> None:
     "builder",
     [
         lambda v: manifest_key("p", v),
-        lambda v: document_metadata_key("p", "a", v),
+        lambda v: document_chunk_key("p", "a", v, 0),
         lambda v: document_chunk_key("p", v, "d", 0),
         lambda v: pending_deletions_key("p", v),
     ],
-    ids=["manifest-agency", "metadata-document", "chunk-agency", "deletions-run"],
+    ids=["manifest-agency", "chunk-document", "chunk-agency", "deletions-run"],
 )
 @pytest.mark.parametrize("bad", ["", ".", "..", "../x", "a/b"])
 def test_key_builders_refuse_a_bad_id_segment(

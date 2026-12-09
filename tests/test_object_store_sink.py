@@ -1,19 +1,25 @@
 """D14 — ObjectStoreSink behaviour the shared conformance suite cannot reach.
 
 tests/test_sink_conformance.py asserts the ContentSink contract against every
-sink. This file covers what is specific to the object-store sink: how it
-rolls per-key outcomes up to one answer per document, how it reports a store
-that fails part-way through a delete, and that its prefix obeys rule 1.
+sink. This file covers what is specific to the object-store sink: that every
+chunk blob carries its document's record and no record blob exists (a blob
+indexer cannot join two blobs), how it rolls per-key outcomes up to one
+answer per document, how it reports a store that fails part-way through a
+delete, and that its prefix obeys rule 1.
 """
 
+import dataclasses
+import json
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
-from exporter_fakes import InMemoryStore
+from exporter_fakes import InMemoryStore, make_row
+from exporter_ops_world import LATER, OpsWorld, documents_prefix, text
 
 from exporter.core.ids import make_chunk_id
-from exporter.core.schemas import Chunk, DocumentRecord, TextSpan
-from exporter.sinks.base import DeleteOutcome, StoreError
+from exporter.core.schemas import Chunk, DocumentRecord, TextSpan, to_json_dict
+from exporter.sinks.base import DeleteOutcome, NotSupported, StoreError
 from exporter.sinks.object_store_sink import (
     NOT_ATTEMPTED_REASON,
     ObjectStoreSink,
@@ -99,20 +105,27 @@ def _sink(store: InMemoryStore, prefix: str = "content") -> ObjectStoreSink:
     )
 
 
-def _publish(sink: ObjectStoreSink, document_id: str, count: int = 2) -> None:
-    record = DocumentRecord(
+def _record(document_id: str, count: int) -> DocumentRecord:
+    return DocumentRecord(
         document_id=document_id,
         source_base_id="s1",
         content_origin="cleaned",
         source_url="https://www.eesti.ee/teenus",
-        source={"title": "Õppetoetus"},
+        source={
+            "page_title": "Õppetoetus",
+            "file_type": ".html",
+            "metadata": {"cleaned": True, "language": "et"},
+        },
         raw_sha256="r" * 64,
         content_sha256="c" * 64,
         metadata_sha256="m" * 64,
         chunk_count=count,
         synced_at="2026-10-01T00:00:00Z",
     )
-    chunks = [
+
+
+def _chunks(document_id: str, count: int) -> list[Chunk]:
+    return [
         Chunk(
             chunk_id=make_chunk_id(AGENCY, document_id, ordinal),
             document_id=document_id,
@@ -122,7 +135,178 @@ def _publish(sink: ObjectStoreSink, document_id: str, count: int = 2) -> None:
         )
         for ordinal in range(count)
     ]
+
+
+def _publish(sink: ObjectStoreSink, document_id: str, count: int = 2) -> None:
+    outcome = sink.upsert_document(
+        _record(document_id, count), _chunks(document_id, count)
+    )
+    assert outcome.published
+
+
+def _blob(store: InMemoryStore, document_id: str, ordinal: int) -> dict[str, object]:
+    key = f"content/agencies/{AGENCY}/documents/{document_id}/chunks/{ordinal:05d}.json"
+    payload = store.get_bytes(key)
+    assert payload is not None
+    blob = json.loads(payload)
+    assert isinstance(blob, dict)
+    return blob
+
+
+# --------------------------------------------------------------------------
+# Every chunk blob carries its record; no record blob exists
+# --------------------------------------------------------------------------
+
+
+def test_every_chunk_blob_carries_the_whole_record_and_no_record_blob_is_written() -> (
+    None
+):
+    """A blob indexer reads one blob as one search document and cannot join
+    two: each chunk must stand alone, and a record blob beside the chunks
+    would be indexed as a junk document of its own."""
+    store = InMemoryStore()
+    sink = _sink(store)
+    record, chunks = _record("d1", 3), _chunks("d1", 3)
+
     assert sink.upsert_document(record, chunks).published
+
+    keys = sorted(store.objects)
+    assert keys == [
+        f"content/agencies/{AGENCY}/documents/d1/chunks/{n:05d}.json" for n in range(3)
+    ]
+    expected_record = to_json_dict(record)
+    assert isinstance(expected_record, dict)
+    for chunk in chunks:
+        blob = _blob(store, "d1", chunk.ordinal)
+        assert blob == {
+            **expected_record,
+            "agency_id": AGENCY,
+            "chunk_id": chunk.chunk_id,
+            "ordinal": chunk.ordinal,
+            "text": chunk.text,
+            "span": {"start": chunk.span.start, "end": chunk.span.end},
+        }
+    # Flat: the indexer maps fields by name, the sidecar under /source/...
+    first = _blob(store, "d1", 0)
+    assert first["source_url"] == "https://www.eesti.ee/teenus"
+    assert first["source"] == {
+        "page_title": "Õppetoetus",
+        "file_type": ".html",
+        "metadata": {"cleaned": True, "language": "et"},
+    }
+
+
+def test_a_record_field_never_shadows_a_chunk_field() -> None:
+    """The chunk blob is the record plus the chunk's own fields; a record
+    field of the same name would be overwritten silently, so none exists."""
+    record_fields = {field.name for field in dataclasses.fields(DocumentRecord)}
+    assert record_fields.isdisjoint(
+        {"agency_id", "chunk_id", "ordinal", "text", "span"}
+    )
+
+
+def test_the_sink_declares_no_metadata_only_merge_and_refuses_one() -> None:
+    sink = _sink(InMemoryStore())
+    assert sink.capabilities.supports_metadata_only_merge is False
+    assert sink.capabilities.record_in_chunks is True
+    with pytest.raises(NotSupported):
+        sink.upsert_document(_record("d1", 2), None)
+
+
+def test_a_document_with_no_chunks_writes_nothing() -> None:
+    store = InMemoryStore()
+    sink = _sink(store)
+
+    outcome = sink.upsert_document(_record("d1", 0), [])
+
+    assert outcome.published
+    assert store.objects == {}
+    assert sink.read_document("d1") is None
+
+
+def test_a_metadata_change_rewrites_every_chunk_and_is_counted(
+    tmp_path: Path,
+) -> None:
+    """L8 end to end: the coordinator cannot merge metadata into this sink,
+    so it re-pushes the document in full, every chunk carries the new
+    record, and the run reports the cost."""
+    world = OpsWorld(tmp_path=tmp_path)
+    body = text(30)
+    world.publish(("d1", body))
+    keys = world.keys_of("d1")
+    assert len(keys) >= 2
+    row = make_row("d1", updated_at=LATER)
+    world.source.put(
+        row, body, sidecar={"source_url": row.url, "page_title": "Uus pealkiri"}
+    )
+
+    report = world.export("run-1")
+
+    assert report.outcome == "success"
+    assert (report.metadata_changed_count, report.metadata_full_repush_count) == (1, 1)
+    assert world.keys_of("d1") == keys
+    for key in keys:
+        payload = world.store.get_bytes(key)
+        assert payload is not None
+        assert json.loads(payload)["source"]["page_title"] == "Uus pealkiri"
+    assert not any(key.endswith("metadata.json") for key in world.store.objects)
+
+
+def test_a_tail_delete_that_reaches_chunk_zero_deletes_it_last() -> None:
+    """A document that now has no chunks loses all of them; chunk 00000
+    carries the declared count and goes only once the rest are gone (F4)."""
+    store = InMemoryStore()
+    sink = _sink(store)
+    _publish(sink, "d1", count=3)
+    store.calls.clear()
+
+    outcome = sink.delete_chunks("d1", [0, 1, 2])
+
+    assert sorted(outcome.deleted) == [0, 1, 2]
+    deleted = [target for verb, target in store.calls if verb == "delete"]
+    assert len(deleted) == 2
+    assert deleted[-1] == (f"content/agencies/{AGENCY}/documents/d1/chunks/00000.json",)
+    assert store.objects == {}
+
+
+def test_chunk_zero_is_held_while_a_later_chunk_will_not_delete() -> None:
+    store = InMemoryStore()
+    sink = _sink(store)
+    _publish(sink, "d1", count=3)
+    store.fail_delete_keys.add(
+        f"content/agencies/{AGENCY}/documents/d1/chunks/00002.json"
+    )
+
+    outcome = sink.delete_chunks("d1", [0, 1, 2])
+
+    assert outcome.deleted == (1,)
+    assert set(outcome.failed) == {0, 2}
+    probe = sink.read_document("d1")
+    assert probe is not None
+    assert probe.record_present
+    assert probe.chunk_ordinals == (0, 2)
+
+
+def test_a_legacy_record_blob_is_a_stray_never_a_document() -> None:
+    """A destination written before chunks carried their record still holds
+    a metadata.json per document. It is not counted, and it goes with its
+    document."""
+    store = InMemoryStore()
+    sink = _sink(store)
+    _publish(sink, "d1")
+    legacy = documents_prefix("d1") + "/metadata.json"
+    orphan = documents_prefix("record-only") + "/metadata.json"
+    store.put_bytes(legacy, b"{}")
+    store.put_bytes(orphan, b"{}")
+
+    listed = [probe.document_id for probe in sink.list_documents()]
+    assert listed == ["d1"]
+
+    assert sink.delete_documents(["d1"]) == DeleteOutcome(deleted=("d1",))
+    assert store.get_bytes(legacy) is None
+    assert sink.holds_agency_content() is False
+    assert sink.delete_agency(AGENCY).is_complete
+    assert store.objects == {}
 
 
 def test_a_store_failure_keeps_earlier_outcomes_and_fails_the_rest() -> None:
@@ -149,9 +333,11 @@ def test_a_store_failure_keeps_earlier_outcomes_and_fails_the_rest() -> None:
 def test_a_record_delete_that_fails_after_the_contents_reports_the_agency_failed() -> (
     None
 ):
-    store = _FlakyStore(fail_delete_containing="metadata.json")
+    """Chunk 00000 carries the record and goes last; when that delete fails,
+    the other chunks are gone and the anchor is still there."""
+    store = _FlakyStore(fail_delete_containing="/chunks/00000.json")
     sink = _sink(store)
-    _publish(sink, "d1")
+    _publish(sink, "d1", count=3)
 
     outcome = sink.delete_agency(AGENCY)
 
@@ -159,7 +345,7 @@ def test_a_record_delete_that_fails_after_the_contents_reports_the_agency_failed
     probe = sink.read_document("d1")
     assert probe is not None
     assert probe.record_present
-    assert probe.chunk_count == 0
+    assert probe.chunk_ordinals == (0,)
 
 
 def test_a_pseudo_directory_entry_is_not_deleted_as_an_object() -> None:

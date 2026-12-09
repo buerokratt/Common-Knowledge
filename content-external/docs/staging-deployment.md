@@ -55,8 +55,11 @@ flowchart LR
   `updated_at` and live document count with the last run. If nothing changed
   it stops with `unchanged` in about 2 s.
 - **What lands in Azure:** `content/agencies/<agency_id>/manifest.json`, plus
-  `documents/<document_id>/metadata.json` and `chunks/NNNNN.json` per
-  document. The manifest lives in the same container, so an empty container
+  `documents/<document_id>/chunks/NNNNN.json` per document. Each chunk blob
+  carries the document's whole record (`source_url`, `source.page_title`,
+  `agency_id`, `chunk_count` and so on) beside its `text`. There is no
+  separate `metadata.json`, because an AI Search blob indexer cannot join
+  blobs. The manifest lives in the same container, so an empty container
   means a first run.
 - **Only finished documents are published.** Rows still scraping, cleaning or
   `in_review` are held back; deleted, excluded and `not_found` rows are removed
@@ -680,7 +683,8 @@ environment: prefix each command with `docker compose exec content-external`
 
    Expect `outcome: success`, `first_run_probe: empty`, `new_count` up to 25
    and `publish_failed_count: 0`. Then look in the container: a
-   `manifest.json`, and per document a `metadata.json` and `chunks/`:
+   `manifest.json`, and per document a `chunks/` folder and nothing else (no
+   `metadata.json`):
 
    ```bash
    az storage blob list --account-name <account> --auth-mode login \
@@ -708,7 +712,8 @@ environment: prefix each command with `docker compose exec content-external`
    `in_review` are held back, and uploaded files are always skipped as
    `uploaded_file_uncitable`.
 5. **Spot-check** a few document ids from the report against the container:
-   each has a `metadata.json` and as many chunks as the manifest records.
+   each has as many chunks as the manifest records, and every chunk blob
+   carries the document's `source_url`, `source` and `chunk_count`.
 6. **Lock in the manifest:** set `DIFF_ON_MISSING_MANIFEST=fail` and
    redeploy. On Compose, add it as a new `environment` line of the
    `content-external` service. On Helm, add it to the deploy job's

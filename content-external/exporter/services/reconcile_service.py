@@ -30,6 +30,12 @@ breach), `chunk_gaps` (an ordinal below the manifest's count is absent),
 `orphan_tail_*` (ordinals at or past the count), `unrecorded_documents`
 (at the destination, not in the manifest; full scope only).
 
+On a sink whose record lives in its chunks (`record_in_chunks`, the
+object-store sink), "the record" is chunk 00000: `record_missing` means that
+chunk is gone while later ones remain, and a document the manifest lists with
+no chunks is expected to have nothing at the destination, so it is not
+`missing_documents`.
+
 THE TAIL RULE (J5), AND WHY IT TAKES THE LARGER COUNT. A tail is every
 ordinal >= max(the chunk_count the destination's own record declares, the
 manifest's chunk_count). The record is written before its chunks (F3), so its
@@ -195,7 +201,12 @@ class Reconciler:
             )
             return report("unverifiable", scope="none", **claimed)
 
-        drift = _compare(manifest, probes, full=scope == "full")
+        drift = _compare(
+            manifest,
+            probes,
+            full=scope == "full",
+            record_in_chunks=capabilities.record_in_chunks,
+        )
         fields = {**claimed, **_drift_fields(scope, probes, drift)}
         if drift.total() == 0:
             # `clean` means the whole destination was compared. Read-backs
@@ -298,13 +309,21 @@ def _drift_fields(
 
 
 def _compare(
-    manifest: Manifest, probes: Mapping[str, DocumentProbe], *, full: bool
+    manifest: Manifest,
+    probes: Mapping[str, DocumentProbe],
+    *,
+    full: bool,
+    record_in_chunks: bool = False,
 ) -> _Drift:
     drift = _Drift()
     for document_id, entry in sorted(manifest.documents.items()):
         probe = probes.get(document_id)
         if probe is None:
-            drift.add("missing_documents", document_id)
+            # On a sink whose record lives in its chunks, a document with no
+            # chunks has nothing at the destination, and that is its whole
+            # published state.
+            if not (record_in_chunks and entry.chunk_count == 0):
+                drift.add("missing_documents", document_id)
             continue
         if not probe.record_present:
             drift.add("record_missing", document_id)

@@ -86,7 +86,8 @@ class SinkCapabilities:
     supports_batch_delete: bool
     # True when the transport itself makes a document all-or-nothing. False
     # does NOT mean the F3 guarantee is absent — the object-store sink meets
-    # it by write order instead.
+    # it by write order instead (chunk 00000, which carries the record,
+    # first).
     atomic_per_document: bool
     supports_agency_scoped_delete: bool
     # F16. The most documents this destination should take in parallel. The
@@ -101,6 +102,12 @@ class SinkCapabilities:
     # coordinator then refuses a pending re-chunk unless the operator passed
     # --accept-rechunk, which the cron path cannot.
     rechunk_requires_ack: bool = False
+    # True when the destination holds no record of its own: every chunk
+    # carries the document's record (the object-store sink, whose blobs a
+    # blob indexer reads one at a time and cannot join). A document with no
+    # chunks then leaves no footprint at all, so reconcile must not read its
+    # absence as drift.
+    record_in_chunks: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.max_concurrency, bool) or self.max_concurrency < 1:
@@ -157,7 +164,9 @@ class DocumentProbe:
     states, when a listing read it (`list_documents`); None otherwise. It is
     what J5's tail rule measures against "without a manifest": the record is
     written before its chunks (F3), so it is the newest count the destination
-    holds, even when the manifest is behind it.
+    holds, even when the manifest is behind it. On a sink whose record lives
+    in its chunks (`record_in_chunks`), "the record" is chunk 00000, which is
+    written first and deleted last for exactly this reason.
     """
 
     document_id: str

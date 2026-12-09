@@ -53,12 +53,14 @@ def documents_prefix(document_id: str = "") -> str:
     return f"{PREFIX}/agencies/{AGENCY}/documents/{document_id}"
 
 
-def metadata_key(document_id: str) -> str:
-    return f"{documents_prefix(document_id)}/metadata.json"
-
-
 def chunk_key(document_id: str, ordinal: int) -> str:
     return f"{documents_prefix(document_id)}/chunks/{ordinal:05d}.json"
+
+
+def record_key(document_id: str) -> str:
+    """The object-store sink keeps no record object: every chunk carries the
+    record, and chunk 00000 stands in for it."""
+    return chunk_key(document_id, 0)
 
 
 @dataclass

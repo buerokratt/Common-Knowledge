@@ -144,9 +144,10 @@ class Chunk:
 @dataclass(frozen=True)
 class DocumentRecord:
     """The canonical document record. Built once, sink-agnostic: the
-    object-store sink serialises this as metadata.json; the llm-module sink
-    carries the same fields on the document envelope. Neither sink
-    constructs its own shape.
+    object-store sink repeats every field of it on each chunk blob (there is
+    no separate metadata blob: a blob indexer cannot join two); the
+    llm-module sink carries the same fields on the document envelope.
+    Neither sink constructs its own shape.
     """
 
     document_id: str

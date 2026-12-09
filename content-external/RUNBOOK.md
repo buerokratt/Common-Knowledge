@@ -130,7 +130,12 @@ semantics and first-run safeguards are in
 
    Check the stored chunk shape, recompute a few chunk ids locally with
    `make_chunk_id(agency_id, document_id, ordinal)` from
-   [ids.py](exporter/core/ids.py), and read one `metadata.json`.
+   [ids.py](exporter/core/ids.py), and read one chunk blob: it carries the
+   document's whole record (`source_url`, `source.page_title`, `agency_id`,
+   `chunk_count`, …) beside `text`. On the object-store sink there is no
+   `metadata.json`; one under `documents/` is left over from the earlier
+   layout (see "Migrating an object-store destination to self-describing
+   chunks").
 4. Run the full export by hand and retain the JSON report:
 
    ```bash
@@ -909,13 +914,14 @@ in `last_run`; if exports keep meeting it, move `trigger_content_reconcile`.
 | Field | Meaning | Action |
 |---|---|---|
 | `missing_documents` | In the manifest, absent from the destination | the manifest believes it is published, so no export, not even `--force`, re-sends it until its row moves (Gate 2). Re-clean the document in CKB. If many are missing, re-bootstrap. Reconcile does not repair this category |
-| `record_missing` | Chunks with no record (an F3 breach) | escalate: the publish order was violated |
+| `record_missing` | Chunks with no record (an F3 breach). On the object-store sink the record is on every chunk and chunk `00000` anchors it, so this means chunk `00000` is gone while later chunks remain (it also counts as a `chunk_gaps`) | escalate: the publish or delete order was violated |
 | `chunk_gaps` | An ordinal below the manifest's count is absent | as `missing_documents` |
 | `orphan_tail_documents` / `orphan_tail_chunks` | Chunks at or past the count | `--repair`, or `RECONCILE_REPAIR_ENABLED=true` |
 | `unrecorded_documents` | At the destination, not in the manifest (`full` scope only) | usually a run that died before its commit; the next export settles it. If it persists, investigate before deleting anything by hand |
 
 **Repair** removes orphaned tails only, at `full` scope, and only where the
-document's record states its own chunk count. The tail starts at the larger
+document's record states its own chunk count (object-store sink: the
+`chunk_count` on chunk `00000`). The tail starts at the larger
 of that count and the manifest's. Each delete is journalled first, and the
 journal is closed and mirrored, so the next export does not republish the
 repaired documents. `outcome=repaired` means nothing else drifted. Run one
@@ -956,6 +962,44 @@ at the destination.** It is never scheduled and has no HTTP route.
    that did not finish.
 5. The manifest is kept, with no documents and no watermark. Re-enabling the
    export later republishes the agency in full.
+
+## Migrating an object-store destination to self-describing chunks
+
+**Object-store sink only (`CONTENT_SINK=object_store`, S3 or Azure Blob).
+The llm-module sink is unaffected and needs nothing.**
+
+Each object-store chunk blob now carries its document's whole record, and the
+sink no longer writes `documents/<id>/metadata.json`. This is because a blob
+indexer such as Azure AI Search reads one blob as one search document and
+cannot join two. A destination exported before this change still has:
+
+- chunk blobs **without** the record;
+- one `metadata.json` per document, which the indexer would index as a
+  document of its own.
+
+An unchanged document is never re-sent, so an ordinary export does not fix
+either problem. Once, after deploying this version:
+
+1. Purge the agency exactly as in "Purging an agency" above, steps 1–4.
+   The new sink treats every legacy `metadata.json` as a stray under its
+   document: the agency delete removes it with the chunks, and the residual
+   check then reports `residual=verified_empty`. A leftover `metadata.json`
+   with no chunks beside it does not count as content, so it cannot make the
+   destination read as populated.
+2. Re-enable the schedule, or run `python -m exporter.run_sync --agency-id
+   <agency>` by hand. The export republishes every document, and every chunk
+   now carries its record.
+3. Check one blob, as in "First deployment (bootstrap)" step 3. It should have
+   `source_url`, `source.page_title`, `agency_id` and `chunk_count` beside
+   `text`, and no `metadata.json` should appear anywhere under `documents/`.
+4. Azure AI Search: run the indexer, or let its schedule pick the changes up.
+   If documents indexed from `metadata.json` blobs are still in the index,
+   delete them. Their keys are whatever the indexer derived from those blob
+   paths, and the blobs themselves are gone.
+
+From then on, a metadata-only change (a new page title) rewrites every chunk
+of that document. The run report counts each one in
+`metadata_full_repush_count`.
 
 ## llm-module cutover (L19–L25)
 

@@ -3,31 +3,48 @@
 The coordinator never sees a key. This class owns everything that makes an
 object store look like a destination for documents:
 
-- THE KEY LAYOUT (D8). Keys come only from core/ids.py's builders:
-      {prefix}/agencies/{agency_id}/documents/{document_id}/metadata.json
+- THE KEY LAYOUT (D8). Keys come only from core/ids.py's builder:
       {prefix}/agencies/{agency_id}/documents/{document_id}/chunks/{ordinal:05d}.json
-  metadata.json sits BESIDE chunks/, not inside it, so the metadata-only path
-  and the chunk path own disjoint key spaces and either can be replayed alone.
-  The constructor checks that the builders' keys parse back with this module's
+  and nothing else: there is NO separate metadata blob. A blob indexer
+  (Azure AI Search) reads one blob as one search document and cannot join
+  two, so every chunk blob is self-describing. It carries the document's
+  whole record (DocumentRecord, flat, the sidecar nested under `source`)
+  plus `agency_id` and the chunk's own fields — see `_chunk_blob`. The
+  constructor checks that the builder's keys parse back with this module's
   parser, so a template change that the parser does not follow fails at
   construction rather than in a sweep.
 
+- CHUNK 00000 IS THE ANCHOR. Where the layout needs "the record" — the
+  newest declared chunk_count (J5), whether a document's record is present,
+  what is written first and deleted last — chunk 00000 stands in for it.
+  A document with no chunks therefore leaves no footprint at all, which is
+  what `record_in_chunks` declares.
+
 - PARSE, NEVER COUNT (D12). Some S3-compatible gateways list pseudo-directory
   entries. Every listed key is parsed against the layout, and only a match for
-  `metadata.json` or `chunks/([0-9]{5})\\.json` is read as a record or a
-  chunk — counting entries would make a sweep treat a directory as a chunk
-  and delete live content.
+  `chunks/([0-9]{5})\\.json` is read as a chunk — counting entries would make
+  a sweep treat a directory as a chunk and delete live content. A legacy
+  `metadata.json` from the earlier layout is a stray: never counted, and
+  removed with its document.
 
-- PUBLISH ORDER (F3). metadata.json first, then chunks in ordinal order. No
-  chunk is ever readable while its record is missing, including when a write
-  fails part-way: a failed record write means no chunk was attempted.
+- PUBLISH ORDER (F3). Chunks in ordinal order, so chunk 00000 — with the
+  newest record — is written first. Every chunk carries its record, so no
+  chunk is ever readable without it. A write that fails part-way can leave
+  chunk 00000 on the new record and later chunks on the old one; the manifest
+  does not advance, so the next run rewrites the same keys.
 
-- DELETE ORDER (F4). Everything under a document except its metadata.json
-  goes first — its chunks, and any stray object that does not parse — and the
-  metadata.json only once all of that is confirmed gone. So nothing references
-  content that is already gone, and a purge reported complete has left
-  nothing behind. Pseudo-directory entries (keys ending in "/") are skipped:
-  they are a gateway's rendering of a prefix, not objects.
+- DELETE ORDER (F4). Everything under a document except its chunk 00000 goes
+  first — its other chunks, and any stray object that does not parse — and
+  chunk 00000 only once all of that is confirmed gone. So the declared count
+  stays readable for as long as anything it describes might, and a purge
+  reported complete has left nothing behind. Pseudo-directory entries (keys
+  ending in "/") are skipped: they are a gateway's rendering of a prefix, not
+  objects.
+
+- NO METADATA-ONLY MERGE (L8). With the record on every chunk, a metadata
+  change rewrites every chunk. The sink says so (`supports_metadata_only_merge
+  =False`), and the coordinator re-pushes the document in full and counts it,
+  rather than a "cheap" path quietly becoming an expensive one.
 
 - DELETES REPORT, NOT RAISE, ONCE STARTED. If the store fails part-way
   through `delete_documents`, the documents already handled keep their
@@ -49,20 +66,17 @@ records the purge.
 tail rule — list a document's chunks, drop ordinals >= chunk_count (J5) — which
 needs no timestamp. The `synced_at` sweep is the non-listable path (L10). The
 tail rule lives in services/reconcile_service.py, over `list_documents`, which
-reports each document's chunks and the chunk_count its own record declares.
+reports each document's chunks and the chunk_count its chunk 00000 declares.
 """
 
 import json
 import re
 from collections.abc import Hashable, Iterator
 from datetime import datetime
+from typing import Any
 
-from exporter.core.ids import (
-    document_chunk_key,
-    document_metadata_key,
-    validate_prefix,
-)
-from exporter.core.schemas import Chunk, DocumentRecord
+from exporter.core.ids import document_chunk_key, validate_prefix
+from exporter.core.schemas import Chunk, DocumentRecord, to_json_dict
 from exporter.sinks.base import (
     ContentSink,
     DocumentProbe,
@@ -74,16 +88,31 @@ from exporter.sinks.base import (
 )
 from exporter.stores.base import DeleteOutcome, ExternalStoreClient
 
-__all__ = ["MAX_CONCURRENCY", "NOT_ATTEMPTED_REASON", "ObjectStoreSink", "roll_up"]
+__all__ = [
+    "ANCHOR_ORDINAL",
+    "MAX_CONCURRENCY",
+    "NOT_ATTEMPTED_REASON",
+    "ObjectStoreSink",
+    "roll_up",
+]
 
-# The key remainder after `.../documents/`: one document segment, then either
-# its record or one five-digit chunk. Anything else is not ours to count.
-# [0-9], not \d: \d also matches non-ASCII digits, and a listed key that
-# parsed as an ordinal would be "deleted" through a rebuilt ASCII key that
-# does not exist.
-_DOCUMENT_KEY = re.compile(
-    r"(?P<document_id>[^/]+)/(?:metadata\.json|chunks/(?P<ordinal>[0-9]{5})\.json)"
-)
+# The key remainder after `.../documents/`: one document segment, then one
+# five-digit chunk. Anything else — a legacy metadata.json included — is not
+# ours to count. [0-9], not \d: \d also matches non-ASCII digits, and a listed
+# key that parsed as an ordinal would be "deleted" through a rebuilt ASCII key
+# that does not exist.
+_DOCUMENT_KEY = re.compile(r"(?P<document_id>[^/]+)/chunks/(?P<ordinal>[0-9]{5})\.json")
+
+# The chunk that stands in for the document's record (module docstring).
+ANCHOR_ORDINAL = 0
+
+# What a chunk blob adds to the record. A DocumentRecord field of the same
+# name would be overwritten silently, so `_chunk_blob` refuses one.
+_CHUNK_FIELDS = ("agency_id", "chunk_id", "ordinal", "text", "span")
+
+# Reported for a chunk 00000 held back because chunks after it are not yet
+# confirmed deleted (F4).
+_ANCHOR_HELD_REASON = "contents-not-deleted"
 
 _LAYOUT_PROBE_DOCUMENT = "layout-probe"
 _LAYOUT_PROBE_ORDINAL = 7
@@ -120,7 +149,7 @@ def roll_up[T: Hashable](item: T, outcome: DeleteOutcome[str]) -> DeleteOutcome[
 
 
 class ObjectStoreSink(ContentSink):
-    """Documents as blobs: one metadata.json plus one blob per chunk."""
+    """Documents as blobs: one self-describing blob per chunk, no record blob."""
 
     def __init__(
         self,
@@ -133,11 +162,11 @@ class ObjectStoreSink(ContentSink):
         super().__init__(agency_id=agency_id, sink_id=sink_id)
         self._store = store
         self._prefix = validate_prefix(prefix)
-        probe_key = self._metadata_key(_LAYOUT_PROBE_DOCUMENT)
-        suffix = f"{_LAYOUT_PROBE_DOCUMENT}/metadata.json"
+        probe_key = self._chunk_key(_LAYOUT_PROBE_DOCUMENT, _LAYOUT_PROBE_ORDINAL)
+        suffix = f"{_LAYOUT_PROBE_DOCUMENT}/chunks/{_LAYOUT_PROBE_ORDINAL:05d}.json"
         if not probe_key.endswith("/" + suffix):
             raise ValueError(
-                f"unexpected metadata key layout {probe_key!r}; this sink's "
+                f"unexpected chunk key layout {probe_key!r}; this sink's "
                 "parser and core/constants.py's key templates have diverged"
             )
         self._documents_prefix = probe_key[: -len(suffix)]
@@ -154,25 +183,30 @@ class ObjectStoreSink(ContentSink):
         """Derived from the store, honestly: every capability that needs a
         listing is only as real as the store's `can_list`. D0 has no field
         for whole-document deletes, which also need one — `can_list=False`
-        is the declaration that `delete_documents` raises NotSupported."""
+        is the declaration that `delete_documents` raises NotSupported.
+
+        No metadata-only merge: every chunk carries the record, so a
+        metadata change rewrites them all (L8, module docstring)."""
         store = self._store.capabilities
         return SinkCapabilities(
             can_list=store.can_list,
             can_read_back=store.can_read and store.can_list,
-            supports_metadata_only_merge=True,
+            supports_metadata_only_merge=False,
             supports_batch_delete=store.supports_batch_delete,
             atomic_per_document=False,
             supports_agency_scoped_delete=store.can_list,
             max_concurrency=MAX_CONCURRENCY,
+            record_in_chunks=True,
         )
 
     # -- layout ------------------------------------------------------------
 
-    def _metadata_key(self, document_id: str) -> str:
-        return document_metadata_key(self._prefix, self.agency_id, document_id)
-
     def _chunk_key(self, document_id: str, ordinal: int) -> str:
         return document_chunk_key(self._prefix, self.agency_id, document_id, ordinal)
+
+    def _anchor_key(self, document_id: str) -> str:
+        """Chunk 00000: the chunk that stands in for the document's record."""
+        return self._chunk_key(document_id, ANCHOR_ORDINAL)
 
     def _document_prefix(self, document_id: str) -> str:
         return f"{self._documents_prefix}{document_id}/"
@@ -180,60 +214,90 @@ class ObjectStoreSink(ContentSink):
     def _chunk_prefix(self, document_id: str) -> str:
         return f"{self._document_prefix(document_id)}chunks/"
 
-    def _parse(self, key: str) -> tuple[str, int | None] | None:
-        """(document_id, None) for a record, (document_id, ordinal) for a
-        chunk, None for anything else — a pseudo-directory, a stray object."""
+    def _parse(self, key: str) -> tuple[str, int] | None:
+        """(document_id, ordinal) for a chunk, None for anything else — a
+        pseudo-directory, a stray object, a legacy metadata.json."""
         if not key.startswith(self._documents_prefix):
             return None
         match = _DOCUMENT_KEY.fullmatch(key[len(self._documents_prefix) :])
         if match is None:
             return None
-        ordinal = match["ordinal"]
-        return match["document_id"], None if ordinal is None else int(ordinal)
+        return match["document_id"], int(match["ordinal"])
 
     def _assert_layout_round_trips(self) -> None:
-        document, ordinal = _LAYOUT_PROBE_DOCUMENT, _LAYOUT_PROBE_ORDINAL
-        if self._parse(self._metadata_key(document)) != (document, None) or self._parse(
-            self._chunk_key(document, ordinal)
-        ) != (document, ordinal):
-            raise ValueError(
-                "the object-store sink cannot parse the keys core/ids.py "
-                "builds; update its parser alongside the key templates"
-            )
+        document = _LAYOUT_PROBE_DOCUMENT
+        for ordinal in (ANCHOR_ORDINAL, _LAYOUT_PROBE_ORDINAL):
+            if self._parse(self._chunk_key(document, ordinal)) != (document, ordinal):
+                raise ValueError(
+                    "the object-store sink cannot parse the keys core/ids.py "
+                    "builds; update its parser alongside the key templates"
+                )
 
     def _chunk_ordinals(self, document_id: str) -> list[int]:
         ordinals: list[int] = []
         for obj in self._store.list_keys(self._chunk_prefix(document_id)):
             parsed = self._parse(obj.key)
-            if (
-                parsed is not None
-                and parsed[0] == document_id
-                and parsed[1] is not None
-            ):
+            if parsed is not None and parsed[0] == document_id:
                 ordinals.append(parsed[1])
         return sorted(ordinals)
+
+    def _chunk_blob(self, record: dict[str, Any], chunk: Chunk) -> dict[str, Any]:
+        """One chunk's blob: the document's whole record, flat, plus
+        `agency_id` and the chunk's own fields.
+
+        Self-describing because a blob indexer cannot join it to anything
+        else. `record` is `to_json_dict(DocumentRecord)`, computed once per
+        document; its `document_id` is the chunk's, which the base class has
+        already checked. A record field that a chunk field would overwrite
+        is refused rather than silently lost.
+        """
+        clash = record.keys() & set(_CHUNK_FIELDS)
+        if clash:
+            raise ValueError(
+                f"DocumentRecord field(s) {sorted(clash)} collide with the "
+                "chunk blob's own fields; rename one side"
+            )
+        return {
+            **record,
+            "agency_id": self.agency_id,
+            "chunk_id": chunk.chunk_id,
+            "ordinal": chunk.ordinal,
+            "text": chunk.text,
+            "span": to_json_dict(chunk.span),
+        }
 
     # -- hooks -------------------------------------------------------------
 
     def _upsert_document(
         self, record: DocumentRecord, chunks: tuple[Chunk, ...] | None
     ) -> UpsertOutcome:
+        if chunks is None:
+            # The base class refuses this already (supports_metadata_only_merge
+            # is False); repeated so the hook cannot be reached around it.
+            raise NotSupported(
+                "the object-store sink has no metadata-only merge: every chunk "
+                "carries the record, so a metadata change rewrites them all"
+            )
+        record_fields = to_json_dict(record)
+        if not isinstance(record_fields, dict):  # narrowing: always a dict
+            raise TypeError("a DocumentRecord must serialise to an object")
         written = 0
         try:
-            # F3: the record first. If this fails, no chunk is attempted.
-            self._store.put_json(self._metadata_key(record.document_id), record)
-            for chunk in chunks or ():
+            # F3: ordinal order, so chunk 00000 — the anchor — goes first.
+            for chunk in chunks:
                 self._store.put_json(
-                    self._chunk_key(record.document_id, chunk.ordinal), chunk
+                    self._chunk_key(record.document_id, chunk.ordinal),
+                    self._chunk_blob(record_fields, chunk),
                 )
                 written += 1
         except NotSupported:
             raise
         except StoreError as exc:
-            # The record stays, possibly with fewer chunks than it names. That
-            # is safe for F3 (nothing readable lacks its record) and the
-            # manifest does not advance, so the next run rewrites the same
-            # keys — idempotent by construction.
+            # The chunks written so far stay, each with its record, possibly
+            # beside older chunks still on the previous record. That is safe
+            # for F3 (no chunk lacks a record) and the manifest does not
+            # advance, so the next run rewrites the same keys — idempotent by
+            # construction.
             return UpsertOutcome(
                 document_id=record.document_id,
                 status=(
@@ -242,14 +306,14 @@ class ObjectStoreSink(ContentSink):
                     else UpsertStatus.FAILED_RETRYABLE
                 ),
                 chunks_written=written,
-                metadata_only=chunks is None,
+                metadata_only=False,
                 detail=str(exc),
             )
         return UpsertOutcome(
             document_id=record.document_id,
             status=UpsertStatus.PUBLISHED,
             chunks_written=written,
-            metadata_only=chunks is None,
+            metadata_only=False,
         )
 
     def _delete_documents(self, document_ids: tuple[str, ...]) -> DeleteOutcome[str]:
@@ -278,22 +342,40 @@ class ObjectStoreSink(ContentSink):
         return DeleteOutcome.combine(*per_document)
 
     def _delete_document(self, document_id: str) -> DeleteOutcome[str]:
-        """One document: everything but its record, then the record (F4)."""
-        record_key = self._metadata_key(document_id)
+        """One document: everything but its chunk 00000 — other chunks and
+        strays, a legacy metadata.json included — then chunk 00000 (F4)."""
+        anchor_key = self._anchor_key(document_id)
         contents = [
             obj.key
             for obj in self._store.list_keys(self._document_prefix(document_id))
-            if obj.key != record_key and not obj.key.endswith("/")
+            if obj.key != anchor_key and not obj.key.endswith("/")
         ]
         outcome = self._store.delete_many(contents)
-        # F4: the record stays for as long as anything else of it might.
+        # F4: the anchor stays for as long as anything else of it might.
         if outcome.is_complete:
             outcome = DeleteOutcome.combine(
-                outcome, self._store.delete_many([record_key])
+                outcome, self._store.delete_many([anchor_key])
             )
         return roll_up(document_id, outcome)
 
     def _delete_chunks(
+        self, document_id: str, ordinals: tuple[int, ...]
+    ) -> DeleteOutcome[int]:
+        """Tail chunks by ordinal. A tail that reaches chunk 00000 (the
+        document now has no chunks) deletes it last, and only once the rest
+        are confirmed gone (F4)."""
+        others = tuple(ordinal for ordinal in ordinals if ordinal != ANCHOR_ORDINAL)
+        outcome = self._delete_ordinals(document_id, others)
+        if ANCHOR_ORDINAL in ordinals:
+            anchor: DeleteOutcome[int] = (
+                self._delete_ordinals(document_id, (ANCHOR_ORDINAL,))
+                if outcome.is_complete
+                else DeleteOutcome(failed={ANCHOR_ORDINAL: _ANCHOR_HELD_REASON})
+            )
+            outcome = DeleteOutcome.combine(outcome, anchor)
+        return outcome
+
+    def _delete_ordinals(
         self, document_id: str, ordinals: tuple[int, ...]
     ) -> DeleteOutcome[int]:
         by_key = {
@@ -308,19 +390,20 @@ class ObjectStoreSink(ContentSink):
         )
 
     def _delete_agency(self) -> DeleteOutcome[str]:
-        """Everything under `documents/` — every non-record object first
-        (chunks and strays alike), then the records of documents whose other
-        objects all went. Never the manifest or _control/."""
+        """Everything under `documents/` — every object but the chunk 00000s
+        first (other chunks and strays alike), then the chunk 00000 of each
+        document whose other objects all went. Never the manifest or
+        _control/."""
         contents: list[str] = []
         # Object key -> the document segment it sits under, if any.
         owner: dict[str, str] = {}
-        metadata_keys: dict[str, str] = {}
+        anchor_keys: dict[str, str] = {}
         for obj in self._store.list_keys(self._documents_prefix):
             if obj.key.endswith("/"):
                 continue
             parsed = self._parse(obj.key)
-            if parsed is not None and parsed[1] is None:
-                metadata_keys[parsed[0]] = obj.key
+            if parsed is not None and parsed[1] == ANCHOR_ORDINAL:
+                anchor_keys[parsed[0]] = obj.key
                 continue
             contents.append(obj.key)
             remainder = obj.key[len(self._documents_prefix) :]
@@ -331,9 +414,9 @@ class ObjectStoreSink(ContentSink):
         contents_outcome = self._store.delete_many(contents)
         blocked = {owner[key] for key in contents_outcome.unresolved if key in owner}
         try:
-            record_outcome = self._store.delete_many(
+            anchor_outcome = self._store.delete_many(
                 key
-                for document_id, key in metadata_keys.items()
+                for document_id, key in anchor_keys.items()
                 if document_id not in blocked
             )
         except NotSupported:
@@ -341,18 +424,18 @@ class ObjectStoreSink(ContentSink):
         except StoreError as exc:
             # The contents are already gone; the agency is still not.
             return DeleteOutcome(failed={self.agency_id: str(exc)})
-        # Records held back by an unfinished delete count as failed, so the
+        # Anchors held back by an unfinished delete count as failed, so the
         # agency is not reported gone while any of it is still present.
         held_back: DeleteOutcome[str] = DeleteOutcome(
             failed={
-                key: "contents-not-deleted"
-                for document_id, key in metadata_keys.items()
+                key: _ANCHOR_HELD_REASON
+                for document_id, key in anchor_keys.items()
                 if document_id in blocked
             }
         )
         return roll_up(
             self.agency_id,
-            DeleteOutcome.combine(contents_outcome, record_outcome, held_back),
+            DeleteOutcome.combine(contents_outcome, anchor_outcome, held_back),
         )
 
     def _sweep_stale(
@@ -365,54 +448,50 @@ class ObjectStoreSink(ContentSink):
         )
 
     def _holds_agency_content(self) -> bool:
-        """F21. The first listed key that parses as a record or a chunk
-        answers; a pseudo-directory or a stray does not (D12). Scoped to
-        `documents/`, so an inherited manifest beside it never counts."""
+        """F21. The first listed key that parses as a chunk answers; a
+        pseudo-directory or a stray (a legacy metadata.json included) does
+        not (D12). Scoped to `documents/`, so an inherited manifest beside it
+        never counts."""
         return any(
             self._parse(obj.key) is not None
             for obj in self._store.list_keys(self._documents_prefix)
         )
 
     def _list_documents(self) -> Iterator[DocumentProbe]:
-        """One listing of `documents/`, every key parsed (D12): records and
-        chunks are grouped by document, and anything else — a
-        pseudo-directory, a stray object — is not ours to count. Each
-        record present is then read for the chunk_count it declares, the
-        ground J5's tail rule stands on; a record that cannot be read or
-        does not parse declares nothing, which a repair treats as "do not
-        touch"."""
-        records: set[str] = set()
+        """One listing of `documents/`, every key parsed (D12): chunks are
+        grouped by document, and anything else — a pseudo-directory, a stray
+        object — is not ours to count. The record is present when chunk
+        00000 is, and that chunk is then read for the chunk_count it
+        declares, the ground J5's tail rule stands on; one that cannot be
+        read or does not parse declares nothing, which a repair treats as
+        "do not touch"."""
         ordinals: dict[str, list[int]] = {}
         for obj in self._store.list_keys(self._documents_prefix):
             parsed = self._parse(obj.key)
             if parsed is None:
                 continue
             document_id, ordinal = parsed
-            if ordinal is None:
-                records.add(document_id)
-            else:
-                ordinals.setdefault(document_id, []).append(ordinal)
-        for document_id in sorted(records | ordinals.keys()):
-            present = sorted(ordinals.get(document_id, ()))
+            ordinals.setdefault(document_id, []).append(ordinal)
+        for document_id in sorted(ordinals):
+            present = sorted(ordinals[document_id])
+            anchored = ANCHOR_ORDINAL in present
             yield DocumentProbe(
                 document_id=document_id,
-                record_present=document_id in records,
+                record_present=anchored,
                 chunk_count=len(present),
                 chunk_ordinals=tuple(present),
                 declared_chunk_count=(
-                    self._declared_chunk_count(document_id)
-                    if document_id in records
-                    else None
+                    self._declared_chunk_count(document_id) if anchored else None
                 ),
             )
 
     def _declared_chunk_count(self, document_id: str) -> int | None:
-        """The chunk_count a document's metadata.json states, or None when it
+        """The chunk_count a document's chunk 00000 states, or None when it
         cannot be read or says nothing usable. A store error propagates: a
         reconcile that cannot read the destination must not report it."""
         if not self._store.capabilities.can_read:
             return None
-        payload = self._store.get_bytes(self._metadata_key(document_id))
+        payload = self._store.get_bytes(self._anchor_key(document_id))
         if payload is None:
             return None
         try:
@@ -425,13 +504,12 @@ class ObjectStoreSink(ContentSink):
         return count
 
     def _read_document(self, document_id: str) -> DocumentProbe | None:
-        record_present = self._store.exists(self._metadata_key(document_id))
         ordinals = tuple(self._chunk_ordinals(document_id))
-        if not record_present and not ordinals:
+        if not ordinals:
             return None
         return DocumentProbe(
             document_id=document_id,
-            record_present=record_present,
+            record_present=ANCHOR_ORDINAL in ordinals,
             chunk_count=len(ordinals),
             chunk_ordinals=ordinals,
         )
