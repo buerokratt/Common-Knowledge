@@ -1,4 +1,5 @@
 import asyncio
+from typing import cast
 
 from scrapy import Request, Spider
 from scrapy.crawler import Crawler
@@ -18,20 +19,27 @@ class DownloadHandler(ScrapyPlaywrightDownloadHandler):
     def from_crawler(cls, crawler: Crawler) -> "DownloadHandler":
         return cls(crawler)
 
-    async def download_request(self, request: Request) -> Response:
+    def _spider(self) -> Spider:
+        spider = self.crawler.spider
+        assert spider is not None  # set before any request is scheduled
+        return spider
+
+    # scrapy-playwright defines download_request twice (old Deferred API and the
+    # Scrapy >= 2.14 async API); pyright checks against the old one.
+    async def download_request(self, request: Request) -> Response:  # pyright: ignore[reportIncompatibleMethodOverride]
         """
         Main entry point for downloading requests (Scrapy >= 2.14 async API).
         The parent handler routes by request.meta["playwright"]: Playwright
         for regular web pages, Scrapy's HTTP/1.1 handler otherwise.
         """
-        spider = self.crawler.spider
+        spider = self._spider()
         if not request.meta.get("playwright"):
             # Use direct HTTP download for uploaded files
             spider.logger.info(f"Direct HTTP download (no Playwright): {request.url}")
         else:
             # Use Playwright for regular web pages
             spider.logger.info(f"Playwright download: {request.url}")
-        return await super().download_request(request)
+        return await super().download_request(request)  # pyright: ignore[reportCallIssue]
 
     async def _download_request(
         self, request: Request, spider: Spider | None = None, _attempt: int = 1
@@ -44,7 +52,7 @@ class DownloadHandler(ScrapyPlaywrightDownloadHandler):
         spider in an infinite retry loop and block it from ever reaching
         parse() again (where the source's stop flag is checked).
         """
-        spider = spider or self.crawler.spider
+        spider = spider or self._spider()
         try:
             spider.logger.info(f"Playwright request started: {request.url}")
             async with asyncio.timeout(30):
@@ -79,7 +87,7 @@ class DownloadHandler(ScrapyPlaywrightDownloadHandler):
                     # Use requests for simplicity in async context
                     response = requests.get(
                         request.url,
-                        headers=dict(request.headers.to_unicode_dict()),
+                        headers=cast(dict[str, str], request.headers.to_unicode_dict()),
                         timeout=30,
                     )
                     response.raise_for_status()

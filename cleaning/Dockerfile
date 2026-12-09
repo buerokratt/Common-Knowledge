@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.7
 # Pinned by digest (python:3.13.18-slim) so rebuilds are reproducible; bump the digest
 # deliberately to pick up Debian security updates. (The app runs on the uv-managed CPython
 # that matches requires-python / .python-version, not on this image's Python.)
@@ -24,7 +25,8 @@ RUN uv sync --frozen --no-dev --no-install-project --extra cleaning
 
 # unstructured >= 0.24 tokenizes with spaCy and downloads en_core_web_sm from
 # GitHub on first use. Install it at build time (version and SHA-256 match
-# unstructured 0.24.1's nlp/tokenize.py) so cleaning needs no runtime download.
+# unstructured 0.27.37's nlp/tokenize.py) so cleaning needs no runtime download.
+# Re-check the version and SHA-256 on every unstructured upgrade.
 ADD --checksum=sha256:1932429db727d4bff3deed6b34cfc05df17794f4a52eeb26cf8928f7c1a0fb85 \
     https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl \
     /tmp/en_core_web_sm-3.8.0-py3-none-any.whl

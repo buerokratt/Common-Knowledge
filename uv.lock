@@ -408,7 +408,6 @@ file-processing = [
     { name = "fastapi" },
     { name = "psycopg2-binary" },
     { name = "pydantic-settings" },
-    { name = "python-multipart" },
     { name = "pyyaml" },
     { name = "requests" },
     { name = "uvicorn" },
@@ -476,7 +475,6 @@ requires-dist = [
     { name = "pymupdf", marker = "extra == 'cleaning'", specifier = "==1.25.5" },
     { name = "pymupdf4llm", marker = "extra == 'cleaning'", specifier = "==0.0.17" },
     { name = "python-docx", marker = "extra == 'cleaning'", specifier = "==1.2.0" },
-    { name = "python-multipart", marker = "extra == 'file-processing'", specifier = "==0.0.31" },
     { name = "python-pptx", marker = "extra == 'cleaning'", specifier = "==1.0.2" },
     { name = "pyyaml", marker = "extra == 'file-processing'", specifier = "==6.0.2" },
     { name = "requests", marker = "extra == 'cleaning'", specifier = "==2.32.5" },
@@ -1805,15 +1803,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/da/db/0b3e28ac047452d079d375ec6798bf76a036a08182dbb39ed38116a49130/python-magic-0.4.27.tar.gz", hash = "sha256:c1ba14b08e4a5f5c31a302b7721239695b2f0f058d125bd5ce1ee36b9d9d3c3b", size = 14677, upload-time = "2022-06-07T20:16:59.508Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/6c/73/9f872cb81fc5c3bb48f7227872c28975f998f3e7c2b1c16e95e6432bbb90/python_magic-0.4.27-py2.py3-none-any.whl", hash = "sha256:c212960ad306f700aa0d01e5d7a325d20548ff97eb9920dcd29513174f0294d3", size = 13840, upload-time = "2022-06-07T20:16:57.763Z" },
-]
-
-[[package]]
-name = "python-multipart"
-version = "0.0.31"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/64/7e/9b35ad8f3d9ca680f7c87a88f19612fdd8da9796c4d3b46e560ac79dcc4a/python_multipart-0.0.31.tar.gz", hash = "sha256:fc631183bb13e56db3158a4909908dfb2e23565286744e798241e63750e5d680", size = 46689, upload-time = "2026-06-04T08:27:49.014Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/5e/1e/7f7f299527a5a8ad90acd5f2f78dfa6c8495c6301a3205106ea68a84de96/python_multipart-0.0.31-py3-none-any.whl", hash = "sha256:8408153d68a9773291fc1da39a8b85a50044bddbabd2dd72e9229776b7b15e28", size = 29996, upload-time = "2026-06-04T08:27:47.804Z" },
 ]
 
 [[package]]
