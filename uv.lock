@@ -377,8 +377,8 @@ content-external = [
 ]
 data-export = [
     { name = "fastapi" },
-    { name = "psycopg2-binary" },
     { name = "pydantic-settings" },
+    { name = "requests" },
     { name = "uvicorn" },
 ]
 file-processing = [
@@ -444,7 +444,6 @@ requires-dist = [
     { name = "langdetect", marker = "extra == 'cleaning'", specifier = "==1.0.9" },
     { name = "markdownify", marker = "extra == 'cleaning'", specifier = "==0.14.1" },
     { name = "openai", marker = "extra == 'cleaning'", specifier = "==1.82.0" },
-    { name = "psycopg2-binary", marker = "extra == 'data-export'", specifier = "==2.9.10" },
     { name = "psycopg2-binary", marker = "extra == 'file-processing'", specifier = "==2.9.10" },
     { name = "pydantic-settings", marker = "extra == 'cleaning'", specifier = "==2.10.1" },
     { name = "pydantic-settings", marker = "extra == 'content-external'", specifier = "==2.10.1" },
@@ -459,6 +458,7 @@ requires-dist = [
     { name = "pyyaml", marker = "extra == 'file-processing'", specifier = "==6.0.2" },
     { name = "requests", marker = "extra == 'cleaning'", specifier = "==2.32.4" },
     { name = "requests", marker = "extra == 'content-external'", specifier = "==2.32.4" },
+    { name = "requests", marker = "extra == 'data-export'", specifier = "==2.32.4" },
     { name = "requests", marker = "extra == 'file-processing'", specifier = "==2.32.4" },
     { name = "scrapy", marker = "extra == 'scrapper'", specifier = "==2.13.2" },
     { name = "scrapy-playwright", marker = "extra == 'scrapper'", specifier = "==0.0.43" },

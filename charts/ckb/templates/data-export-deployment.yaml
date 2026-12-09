@@ -22,13 +22,22 @@ spec:
           command: {{ toJson .Values.dataExport.command }}
           ports:
             - containerPort: {{ .Values.dataExport.service.targetPort }}
+          {{- with .Values.dataExport.env }}
           env:
-            {{- range .Values.dataExport.env }}
+            {{- range . }}
             - name: {{ .name }}
               value: {{ .value | quote }}
             {{- end }}
-      {{- if .Values.dataExport.volumes.enabled }}
+          {{- end }}
+          volumeMounts:
+            - name: constants-config
+              mountPath: /app/constants.ini
+              subPath: constants.ini
       volumes:
+        - name: constants-config
+          configMap:
+            name: {{ .Values.dataExport.nameOverride | default "data-export" }}-config
+      {{- if .Values.dataExport.volumes.enabled }}
         - name: data
           emptyDir: {}
         {{- range .Values.dataExport.extraVolumes }}

@@ -41,9 +41,9 @@ scheduler = [
 ]
 data-export = [
     "fastapi==0.115.12",
-    "psycopg2-binary==2.9.10",
     "uvicorn==0.34.2",
     "pydantic-settings==2.10.1",
+    "requests==2.32.4",
 ]
 file-processing = [
     "fastapi==0.115.12",

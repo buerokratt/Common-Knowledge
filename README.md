@@ -509,7 +509,7 @@ The system uses DSL (Domain Specific Language) configurations for:
 - **API Endpoints**: YAML definitions in `DSL/Ruuter/` and `DSL/Ruuter.internal/`
 - **Database Queries**: SQL definitions with metadata in `DSL/Resql/`
 - **Data Mapping**: Transformation templates in `DSL/DMapper/`
-- **Data Exports**: Export task definitions in `DSL/Export/`
+- **Data Exports**: Export queries in `DSL/Resql/ckb/{GET,POST}/export/`, called through `DSL/Ruuter.internal/ckb/{GET,POST}/export/`
 - **Scheduling**: Cron configurations in `DSL/CronManager/`
 
 ### Resql Query Engine

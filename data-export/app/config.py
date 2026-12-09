@@ -1,13 +1,25 @@
 from pathlib import Path
 
-from pydantic import DirectoryPath, PostgresDsn
-from pydantic_settings import BaseSettings
+from pydantic import DirectoryPath
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_SERVICE_DIR = Path(__file__).resolve().parent.parent
+
+# Service endpoints live in the shared constants.ini, not in code.
+# Docker mounts it at /app/constants.ini; locally it is read from the repo root.
+CONSTANTS_FILES = (
+    _SERVICE_DIR.parent / "constants.ini",
+    _SERVICE_DIR / "constants.ini",
+)
 
 
 class Settings(BaseSettings):
-    db_uri: PostgresDsn
-    dsl_path: DirectoryPath = Path("/DSL")
+    model_config = SettingsConfigDict(env_file=CONSTANTS_FILES, extra="ignore")
+
+    ckb_ruuter_internal: str = ""
     export_path: DirectoryPath = Path("/exported-data")
+    export_page_size: int = 1000
+    ckb_request_timeout: int = 35
 
 
 settings = Settings()  # type: ignore[call-arg]

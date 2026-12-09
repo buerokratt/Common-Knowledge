@@ -18,8 +18,8 @@ data-export/
 ├── app/                  # FastAPI application
 │   ├── main.py          # API endpoints and FastAPI app
 │   ├── dsl.py           # Export logic and task management
+│   ├── ckb_ruuter.py    # Ruuter-internal calls (no direct DB access)
 │   ├── models.py        # Pydantic models
-│   ├── db.py            # Database connection utilities
 │   ├── config.py        # Configuration settings
 │   └── __init__.py
 ├── debug.py             # Debug utilities
@@ -39,7 +39,7 @@ data-export/
 
 ### Export Tasks
 
-The service discovers export tasks from the DSL directory structure:
+Export tasks (one per table):
 - **Agency**: Export agency data and metadata
 - **Source**: Export source configuration and status
 - **Source File**: Export file metadata and processing status
@@ -65,9 +65,7 @@ List all available export tasks.
 ```json
 [
   {
-    "name": "agency",
-    "select_query": "COPY (...) TO STDOUT WITH CSV HEADER",
-    "delete_query": "DELETE FROM ..."
+    "name": "agency"
   }
 ]
 ```
@@ -78,9 +76,7 @@ Get details for a specific export task.
 **Response:**
 ```json
 {
-  "name": "agency",
-  "select_query": "COPY (...) TO STDOUT WITH CSV HEADER", 
-  "delete_query": "DELETE FROM ..."
+  "name": "agency"
 }
 ```
 
@@ -99,9 +95,7 @@ Trigger export for a specific data type.
 ### ExportTask
 ```python
 {
-  "name": "str",           # Task name (matches directory name)
-  "select_query": "str",   # SQL query for data export
-  "delete_query": "str"    # SQL query for data cleanup
+  "name": "str"            # Task name (table name)
 }
 ```
 
@@ -114,45 +108,29 @@ Trigger export for a specific data type.
 
 ## Environment Variables
 
-- `DATABASE_URL`: PostgreSQL connection string
-- `DSL_PATH`: Path to DSL export definitions (default: /DSL/Export)
+- `CKB_RUUTER_INTERNAL`: Ruuter-internal URL, read from `constants.ini`
 - `EXPORT_PATH`: Path for generated export files (default: /exported-data)
 
 ## Dependencies
 
 - **FastAPI 0.115.12**: Web framework for API endpoints
-- **psycopg2-binary 2.9.10**: PostgreSQL database adapter
+- **requests 2.32.4**: HTTP calls to Ruuter-internal
 - **Pydantic Settings 2.9.1**: Configuration management
 
 ## Export Process
 
-1. **Task Discovery**: Scans DSL/Export directory for export task definitions
-2. **Query Loading**: Loads SELECT and DELETE SQL queries from task directories
-3. **Data Export**: Uses PostgreSQL COPY command for efficient CSV generation
-4. **Compression**: Applies gzip compression to reduce file size
-5. **File Naming**: Generates timestamped filenames (e.g., `agency-2025_01_01-12_00_00_AM.csv.gz`)
-6. **Data Cleanup**: Executes DELETE queries to remove exported records
-7. **Transaction Management**: Ensures data consistency with proper commit handling
+1. **Data Export**: Reads old row versions page by page via Ruuter-internal `GET /export/old-versions` (Resql `export/list_old_<table>_versions`) and writes them as CSV
+2. **Compression**: Applies gzip compression to reduce file size
+3. **File Naming**: Generates timestamped filenames (e.g., `agency-2025_01_01-12_00_00_AM.csv.gz`)
+4. **Data Cleanup**: Removes exported records via Ruuter-internal `POST /export/delete-old-versions` (Resql `export/delete_old_<table>_versions`)
 
 ## File Structure
 
-Each export task requires a directory under `DSL/Export/` containing:
-- `select.sql`: Query to export data using COPY TO STDOUT
-- `delete.sql`: Query to remove exported records
+Each export task has two Resql queries, called through Ruuter-internal:
+- `DSL/Resql/ckb/GET/export/list_old_<table>_versions.sql`: old row versions to export
+- `DSL/Resql/ckb/POST/export/delete_old_<table>_versions.sql`: removes exported records
 
-Example:
-```
-DSL/Export/
-├── agency/
-│   ├── select.sql
-│   └── delete.sql
-├── source/
-│   ├── select.sql  
-│   └── delete.sql
-└── source_file/
-    ├── select.sql
-    └── delete.sql
-```
+The Ruuter-internal flows are `DSL/Ruuter.internal/ckb/GET/export/old-versions.yml` and `DSL/Ruuter.internal/ckb/POST/export/delete-old-versions.yml`.
 
 ## Running the Service
 
@@ -174,16 +152,15 @@ docker build -t data-export .
 
 # Run the container
 docker run -p 8002:8002 \
-  -e DATABASE_URL="postgresql://user:pass@host/dbname" \
+  -v ./constants.ini:/app/constants.ini:ro \
   -v /exported-data:/exported-data \
-  -v /DSL/Export:/DSL/Export \
   data-export
 ```
 
 ## Integration
 
 The data export service integrates with:
-- **Database**: Direct PostgreSQL connection for data export
+- **Ruuter-internal**: All database reads and deletes, via Resql (no direct database connection)
 - **Scheduler**: Automated periodic exports via cron jobs
 - **File System**: Local storage for export file generation
 - **Monitoring**: Logging for export tracking and debugging
