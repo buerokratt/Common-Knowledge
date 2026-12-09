@@ -13,14 +13,20 @@ import json
 import logging
 import shutil
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from exporter_fakes import InMemoryStore, RecordingSink
+from exporter_fakes import FULL_STORE_CAPABILITIES, InMemoryStore, RecordingSink
 from exporter_ops_world import OpsWorld, documents_prefix, text
 
 from exporter.core.schemas import StoreObject
-from exporter.services.layout_marker import LAYOUT_DIRNAME, LayoutVerifiedMarker
+from exporter.services.layout_marker import (
+    LAYOUT_DIRNAME,
+    LayoutVerifiedMarker,
+    LegacyLayoutState,
+    PendingLegacyLayout,
+)
 from exporter.sinks.base import NotSupported
 from exporter.sinks.object_store_sink import ObjectStoreSink
 from exporter.stores.base import StoreError
@@ -86,6 +92,10 @@ def _marker(world: OpsWorld) -> LayoutVerifiedMarker:
     return LayoutVerifiedMarker(
         world.work_dir, agency_id=AGENCY, sink_id="object_store"
     )
+
+
+def _state(world: OpsWorld) -> LegacyLayoutState:
+    return LegacyLayoutState(world.work_dir, agency_id=AGENCY, sink_id="object_store")
 
 
 @pytest.fixture
@@ -230,6 +240,50 @@ def test_a_listing_that_fails_does_not_fail_the_export(
     assert world.export("run-2").legacy_records_removed_count == 1
 
 
+def test_a_document_that_cannot_republish_does_not_keep_every_tick_walking(
+    legacy: OpsWorld, caplog: pytest.LogCaptureFixture
+) -> None:
+    """d2 went back to in_review, so it is held, never republished, and keeps
+    its metadata.json: removing it would leave d2's record nowhere. Once a
+    committed run has tried it, it must not veto Gate 1 on its own, or every
+    quiet tick would list the destination and walk CKB for as long as d2
+    stays in review. It is reported as waiting, by count and by id."""
+    legacy.move("d2", status="in_review")
+    caplog.set_level(logging.WARNING)
+
+    first = legacy.export("run-1")
+
+    assert first.outcome == "success"
+    assert first.legacy_layout_republished_count == 1
+    assert first.legacy_layout_waiting_count == 1
+    assert _legacy_keys(legacy) == [_metadata_key("d2")]
+    assert "waiting: d2" in caplog.text
+
+    legacy.store.calls.clear()
+    listed = legacy.source.listed
+    second = legacy.export("run-2")
+
+    assert second.outcome == "unchanged"
+    assert second.legacy_layout_waiting_count == 1
+    assert legacy.source.listed == listed
+    assert not [call for call in legacy.store.calls if call[0] == "list"]
+    assert not _marker(legacy).present()
+
+    # d2 leaves review: CKB moves, so the run walks and d2 migrates.
+    legacy.move("d2", status="finished", updated_at="2026-10-09T09:00:00Z")
+    third = legacy.export("run-3")
+
+    assert third.outcome == "success"
+    assert third.legacy_layout_republished_count == 1
+    assert third.legacy_records_removed_count == 1
+    assert third.legacy_layout_waiting_count == 0
+    assert _legacy_keys(legacy) == []
+    assert _without_record(legacy) == []
+
+    assert legacy.export("run-4").outcome == "unchanged"
+    assert _marker(legacy).present()
+
+
 def test_a_metadata_json_the_manifest_does_not_account_for_is_removed(
     legacy: OpsWorld,
 ) -> None:
@@ -281,6 +335,33 @@ def test_only_a_metadata_json_directly_under_a_document_is_legacy() -> None:
         store.put_json(key, {})
 
     assert _sink(store).legacy_record_documents() == frozenset({"d1"})
+
+
+def test_a_store_that_cannot_list_refuses_rather_than_answer_none() -> None:
+    """An empty answer is what the coordinator records as verified, and a
+    store that cannot list never looked."""
+    store = InMemoryStore(capabilities=replace(FULL_STORE_CAPABILITIES, can_list=False))
+    store.put_json(_metadata_key("d1"), {})
+
+    with pytest.raises(NotSupported):
+        _sink(store).legacy_record_documents()
+
+
+def test_an_unreadable_or_foreign_pending_record_is_not_trusted(
+    legacy: OpsWorld,
+) -> None:
+    """The pending record replaces a listing, so one that cannot be read, or
+    was written for another sink, must send the run back to listing."""
+    state = LegacyLayoutState(legacy.work_dir, agency_id=AGENCY, sink_id="other")
+    state.save("run-x", PendingLegacyLayout(frozenset({"d9"}), frozenset({"d9"})))
+    assert _state(legacy).load() is None
+    _state(legacy).path.write_text("{not json", encoding="utf-8")
+    assert _state(legacy).load() is None
+
+    report = legacy.export("run-1")
+
+    assert report.legacy_layout_republished_count == 2
+    assert _legacy_keys(legacy) == []
 
 
 def test_removing_legacy_records_never_touches_a_chunk() -> None:

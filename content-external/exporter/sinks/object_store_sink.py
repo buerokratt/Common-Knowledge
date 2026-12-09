@@ -525,10 +525,14 @@ class ObjectStoreSink(ContentSink):
     def _legacy_record_documents(self) -> frozenset[str]:
         """One listing of `documents/`: every document with a
         `metadata.json` directly under it, the earlier layout's record object.
-        A store that cannot list cannot show one, and reports none: there is
-        no key to guess at, and nothing here writes one any more."""
+        A store that cannot list cannot look, so it raises NotSupported rather
+        than answer "none": an empty answer is what the coordinator's layout
+        marker records as verified, and nothing was listed to verify."""
         if not self._store.capabilities.can_list:
-            return frozenset()
+            raise NotSupported(
+                "finding the earlier layout needs a listing, and this sink's "
+                "store does not declare can_list"
+            )
         found: set[str] = set()
         for obj in self._store.list_keys(self._documents_prefix):
             match = _LEGACY_RECORD_KEY.fullmatch(obj.key[len(self._documents_prefix) :])

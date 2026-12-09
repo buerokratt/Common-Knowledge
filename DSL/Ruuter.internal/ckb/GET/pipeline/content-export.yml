@@ -71,6 +71,8 @@ returnSuccess:
   return: ${exportResult.response.body}
   next: end
 
+# No agency yet: answers the empty list, which content-external's timer reads as
+# a settled `no_agency` skip (not a failure to retry).
 returnEmpty:
   return: ${agencies.response.body}
   next: end

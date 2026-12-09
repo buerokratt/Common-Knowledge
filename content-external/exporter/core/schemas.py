@@ -312,6 +312,11 @@ class RunReport:
     # stay 0 once the destination is migrated, and on every other sink.
     legacy_layout_republished_count: int = 0
     legacy_records_removed_count: int = 0
+    # Documents still in the earlier layout after this run: a republish that
+    # did not land (a row in review, a document a guard holds) or a removal
+    # that failed. Non-zero on an `unchanged` run too, when only documents
+    # already waiting are left; their ids are in the run's WARNING log line.
+    legacy_layout_waiting_count: int = 0
 
     # Citation cross-checks (C2): documents cited from source_file.url
     # because the sidecar's source_url was unusable, and documents whose two

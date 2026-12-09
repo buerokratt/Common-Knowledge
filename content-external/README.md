@@ -72,7 +72,7 @@ it — see the note in the table below.
 | `CHUNK_PROFILE` | required for `llm_module`; optional for `object_store` (default `azure_native`) | Chunk geometry preset: `azure_native` (target 1200 / overlap 200 / min 200 / max 2000 chars) or `compact` (450 / 80 / 120 / 700). Overlap is capped at min − 1 so no chunk can fall wholly inside the one before it, which makes `azure_native`'s effective overlap 199. Pinned per deployment alongside the sink, because whoever embeds the chunks decides what fits: on `llm_module` a chunk over the embedder's token budget is silently truncated. An unknown name is refused at startup. Changing it re-chunks the whole corpus on the next run via the chunker fingerprint — and on `llm_module` re-embeds it, so do it as an announced, operator-driven run. A new preset is a reviewed row in `exporter/core/constants.py`, never four separate settings |
 | `CONTENT_EXTERNAL_STORE_BACKEND` | no (default `s3`) | `s3` \| `azure_blob` — backend beneath the `object_store` sink |
 | `AZURE_SEARCH_VAULT_SECRET_PATH` | no (default empty: off) | Switches on the [Azure AI Search indexer trigger](#azure-ai-search-indexer). Names the Vault KV v2 secret holding `service_name`, `indexer_name` and `admin_key` (compose and `vault/init.sh`: `content-external/azure_search`), read through `VAULT_TOKEN_PATH` on every trigger. Startup refuses it unless the destination is `object_store` + `azure_blob` |
-| `AZURE_SEARCH_ENDPOINT` | from `constants.ini` (no default in code); required while `AZURE_SEARCH_VAULT_SECRET_PATH` is set | The search service's address, as a template: `https://{service_name}.search.windows.net`, with `{service_name}` filled from the secret. Without the placeholder the value is used as it stands (a sovereign cloud's host, a test double) |
+| `AZURE_SEARCH_ENDPOINT` | from `constants.ini`, which the repo ships **empty** (no default in code either); Helm sets it from `contentExternal.azure.searchEndpoint`; required while `AZURE_SEARCH_VAULT_SECRET_PATH` is set | The search service's address, as a template. On the public cloud set `https://{service_name}.search.windows.net`, braces included: `{service_name}` is filled from the secret. Without the placeholder the value is used as it stands (a sovereign cloud's host, a test double). Must be `https://`: the request carries the admin key, so an `http://` value is refused at startup |
 | `AZURE_STORAGE_CONTAINER` | **required** for a run on `object_store` + `azure_blob`, no default | Existing destination container. A run without it refuses, naming the variable. An explicit Azure manifest store instead uses `MANIFEST_STORE_BUCKET` |
 | `EXTERNAL_S3_ENDPOINT_URL` / `EXTERNAL_S3_BUCKET_NAME` | for a run on `object_store` + `s3` | The destination: any S3-compatible endpoint (SeaweedFS, MinIO, AWS), chosen by URL alone. Path-style addressing. Not checked at startup, so `/health` comes up before a destination exists. A run refuses and names every missing variable |
 | `EXTERNAL_S3_ACCESS_KEY_ID` / `EXTERNAL_S3_SECRET_ACCESS_KEY` | for a run on `object_store` + `s3` | The destination's **own** credentials. They are passed to boto3 explicitly and never come from its default chain, which would pick up `AWS_*`: those are CKB's read-only keys and are never used to write (rule 6). A blank value is refused rather than defaulted. They need `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:ListBucket` on the destination bucket: every delete first HEADs the key to tell `deleted` from `missing`, and HEAD is authorised as a GET. Without `ListBucket`, a missing key answers 403 and is reported as an error, never as absent. The bucket must not be CKB's own (`S3_BUCKET_NAME` on `S3_ENDPOINT_URL`), and no prefix may contain a `scrapped-data` segment (rule 1). In the chart the credentials come from a Secret (`contentExternal.externalStore.secret`) |
@@ -176,7 +176,9 @@ How it behaves:
   the URL; `indexer_name`; `admin_key`, an **admin** key, since a query key
   cannot run an indexer) is read from Vault on every trigger and never
   cached, so a rotated key is picked up without a restart. The address comes
-  from `AZURE_SEARCH_ENDPOINT` in `constants.ini`. 429 and 5xx answers are
+  from `AZURE_SEARCH_ENDPOINT` in `constants.ini`, which the repo ships empty:
+  set it per deployment (Helm: `contentExternal.azure.searchEndpoint`). 429
+  and 5xx answers are
   retried briefly, and the key is never logged.
 
 How each deployment switches it on:
@@ -752,13 +754,17 @@ at `CKB_RUUTER_INTERNAL`, which reads the toggle again and, only while it is OFF
 POSTs `/export_agency_async` back here. The gate stays the one judge of
 whether an export runs; the timer only decides when CKB is asked. A tick's
 result is in `/health` as `export_schedule.last_tick_result`: `started` or
-`busy`, the gate's skip reason, or `unreachable`. An export already running
-when the toggle is switched ON is not cancelled.
+`busy`, the gate's skip reason, `no_agency` (CKB has no agency yet; waits a
+full interval like any settled answer), or a failure, `unreachable` or
+`http_<status>`. An export already running when the toggle is switched ON is
+not cancelled.
 
 #### A failed tick is retried
 
-A tick CKB does not answer with a 200 (`last_tick_result` `unreachable`) is
-tried again 30 s later, then after 60 s, 120 s and so on, never more than
+A tick CKB does not answer with a 200 is a failure: `last_tick_result` is
+`unreachable` when Ruuter did not answer at all, `http_<status>` when it
+answered with a failed flow (300 from the chart's image, 500 from a local
+build). It is tried again 30 s later, then after 60 s, 120 s and so on, never more than
 `EXPORT_SCHEDULE_INTERVAL_SECONDS` apart. The first tick CKB answers resets
 this, and the interval is measured from it. Each failed attempt logs a
 WARNING with its attempt number, the flow's path and HTTP status, and the
@@ -822,7 +828,7 @@ keeps doing what it was doing and asks again:
 |---|---|
 | CKB's ruuter-internal or the chatbot database, at this service's startup | The timer stays `unknown` and asks again every minute |
 | Either, at a poll | `last_poll_result: unreachable` or `toggle_unreadable`; the state is kept and the next poll is the retry |
-| CKB's ruuter-internal, at a tick | `last_tick_result: unreachable`; the tick is retried after 30 s, backing off to the interval ([A failed tick is retried](#a-failed-tick-is-retried)) |
+| CKB's ruuter-internal, at a tick | `last_tick_result: unreachable`, or `http_300` / `http_500` for a failed flow; the tick is retried after 30 s, backing off to the interval ([A failed tick is retried](#a-failed-tick-is-retried)) |
 
 The drain and reconcile are still CronManager jobs, through their own script
 and Ruuter step, `pipeline/content-drain` and `pipeline/content-reconcile`, to

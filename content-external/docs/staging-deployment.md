@@ -405,16 +405,38 @@ trigger refuses. `content-external-policy` already grants it
 (`secret/data/content-external/*`), so on CKB's own Vault there is no policy
 change. On the central Vault, ask for the extra path in 2.4 item 3.
 
+**Then give it the search service's address.** The repo ships
+`AZURE_SEARCH_ENDPOINT` **empty** in `constants.ini`, so you must set it. On
+the public cloud the value is exactly:
+
+```
+https://{service_name}.search.windows.net
+```
+
+Type `{service_name}` literally, braces included. It is a placeholder that
+content-external fills from the secret's `service_name`, so the one value
+works for any search service. Only a sovereign cloud or a private endpoint
+needs another host. It must be `https://`: the request carries the admin key,
+and content-external refuses an `http://` address at startup.
+
+- **Compose:** edit the root `constants.ini`:
+  `AZURE_SEARCH_ENDPOINT=https://{service_name}.search.windows.net`.
+- **Helm:** `--set 'contentExternal.azure.searchEndpoint=https://{service_name}.search.windows.net'`
+  (single quotes, so the shell leaves the braces alone). The chart writes it
+  into content-external's own copy of `constants.ini`; nothing else
+  restarts.
+
 **Then switch it on:**
 
 - **Compose:** `AZURE_SEARCH_VAULT_SECRET_PATH=content-external/azure_search`
   in the root `.env`.
 - **Helm:** `--set contentExternal.azure.searchVaultSecretPath=content-external/azure_search`.
-  It needs `storeBackend=azure_blob`; rendering refuses it otherwise.
+  It needs `storeBackend=azure_blob` and `azure.searchEndpoint`; rendering
+  refuses it without either.
 
-The address is `AZURE_SEARCH_ENDPOINT` in `constants.ini`,
-`https://{service_name}.search.windows.net`; leave it as it is on the public
-cloud. The pod needs egress to `*.search.windows.net`.
+Forgetting the address is caught, never silent: Helm refuses to render, and
+under Compose content-external refuses to start with `AZURE_SEARCH_ENDPOINT
+is empty`. The pod needs egress to `*.search.windows.net`.
 
 **Check it against the real indexer.** Mock tests and minikube cover this
 code, but no real search service has run it yet. The next run that changes
@@ -511,7 +533,9 @@ says so. This needs blocker 1 merged.
    read once at startup, so restart content-external after any change.
    Ruuter-internal reads four more of the pipeline's addresses from the same
    file (`CKB_CONTENT_EXTERNAL`, `CKB_RESQL`, `CKB_USERS_RESQL` and the
-   toggle's domain); all six are in
+   toggle's domain). With the optional search indexer trigger, content-external
+   also needs `AZURE_SEARCH_ENDPOINT`, which the repo ships empty
+   ([2.5](#25-optional--the-azure-ai-search-indexer-secret)). All seven are in
    [Endpoints in constants.ini](#endpoints-in-constantsini).
 4. **Apply the migrations** from the same checkout. `migrate.sh` runs the
    unpinned `liquibase/liquibase` image, which is now 5.x and ships without
@@ -557,10 +581,13 @@ The Azure switch is a set of plain scalar values, so `--set` is safe:
 | `contentExternal.serviceAccount.create` | `true` | Creates the `content-external` service account that Step 2.3 binds |
 | `contentExternal.sourceBucket.*` | CKB's bucket | Endpoint, bucket, region and the Secret holding the read key |
 | `contentExternal.extraEnv` | as needed | Extra settings appended to `env`, such as `DIFF_ON_MISSING_MANIFEST` |
+| `contentExternal.azure.searchVaultSecretPath` | optional: `content-external/azure_search` | Switches the search indexer trigger on ([2.5](#25-optional--the-azure-ai-search-indexer-secret)); renders `AZURE_SEARCH_VAULT_SECRET_PATH`. Default empty (off) |
+| `contentExternal.azure.searchEndpoint` | with the trigger: `https://{service_name}.search.windows.net` | Written into content-external's `constants.ini` as `AZURE_SEARCH_ENDPOINT`, which the repo ships empty. Quote the `--set` (single quotes) so the shell keeps the braces |
 
 The chart refuses to render `azure_blob` without a container, without a Vault
-agent, or with any of the rendered names also set in `env` or `extraEnv`, so
-a mistake fails the deploy rather than the first run.
+agent, or with any of the rendered names also set in `env` or `extraEnv`. It
+also refuses the search trigger without `azure_blob` or without an `https://`
+`searchEndpoint`. So a mistake fails the deploy rather than the first run.
 
 1. **Create the source-bucket Secret** (the read-only key from Step 3):
 
@@ -942,6 +969,8 @@ export adds a `content-external error` line with the sanitised cause.
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | Container exits at startup: `CKB_RUUTER_INTERNAL is empty` or `CKB_VAULT is empty` (or `must be an http(s):// URL`) | `constants.ini` is not mounted at `/app/constants.ini`, or lacks the key | Fix `constants.ini` ([4A](#step-4a--compose-configure-and-deploy) item 3, [4B](#step-4b--helm-configure-and-deploy) item 3) and restart content-external |
+| Container exits at startup: `AZURE_SEARCH_ENDPOINT is empty`, or `AZURE_SEARCH_ENDPOINT must be an https:// URL (it is sent an admin key)` | The search indexer trigger is on (`AZURE_SEARCH_VAULT_SECRET_PATH` set) but its address was not set (the repo ships it empty), or was given as `http://` | Set `AZURE_SEARCH_ENDPOINT=https://{service_name}.search.windows.net` in `constants.ini` and restart content-external ([2.5](#25-optional--the-azure-ai-search-indexer-secret)). Helm refuses to render either case: see the next row |
+| `helm template`/`upgrade` fails: `contentExternal.azure.searchVaultSecretPath ... needs the search service's address`, or `searchEndpoint must be one https:// URL` | The trigger is on without `contentExternal.azure.searchEndpoint`, or it is not one `https://` URL | `--set 'contentExternal.azure.searchEndpoint=https://{service_name}.search.windows.net'`, in single quotes ([2.5](#25-optional--the-azure-ai-search-indexer-secret)) |
 | `helm template`/`upgrade` fails: `charts/ckb/constants.ini has no CKB_RUUTER_INTERNAL=http(s)://... line` | Rendered from a Windows checkout, where the `charts/ckb/constants.ini` link is a text file holding `../../constants.ini`; or the key really is missing | Render from Linux or CI (or a checkout with `core.symlinks=true`); otherwise add the key to the root `constants.ini` |
 | Container exits at startup: `CKB_QUERY_TIMEOUT … is below 30` or `EXPORT_PAGE_SIZE … is above 5000` | An override outside the limits the Ruuter flows impose | Remove the override, or lower `EXPORT_PAGE_SIZE` instead of raising the timeout |
 | `failed`, `error_type: ConfigurationError` | The Vault secret still holds `REPLACE_ME`, has two credential forms, has a query string on `account_url`, Vault answered 403/404, or the agent token file is missing or expired. On Helm, a 403 with a valid token usually means `CKB_VAULT` names a different Vault from `vaultAgent.vaultAddr` | Fix the secret ([2.1](#21-write-the-secret)), the policy ([2.2](#22-policy)), the agent's login ([2.3](#23-agent-authentication)), or `CKB_VAULT` ([4B](#step-4b--helm-configure-and-deploy) item 3) |
@@ -959,11 +988,13 @@ export adds a `content-external error` line with the sanitised cause.
 | Log `no export will run: BUROKRATT_CHATBOT_WIDGET_DOMAIN_ID ...` (WARNING) | The constant is empty, or names no active chatbot widget domain (the line shows the value). Logged once when first seen, again only if it changes | Set it to the right UUID in `constants.ini` and restart ruuter-internal; the next poll logs `now names an active chatbot widget domain` |
 | `export_schedule.last_poll_result` is `unreachable` or `toggle_unreadable` | The poll could not read the toggle; the timer keeps its state | Check ruuter-internal, `resql-users` and its connection to the chatbot's `byk` database; the next poll retries |
 | `export_schedule.last_tick_result` is a skip reason | The [toggle gate](../README.md#the-chatbots-llm-module-toggle-gates-all-three-jobs) said skip | Act on the `reason`: [RUNBOOK.md — Operating the export](../RUNBOOK.md#operating-the-export) |
-| `export_schedule.last_tick_result: unreachable` | CKB's `pipeline/content-export` did not answer 200: Ruuter-internal unreachable, or its POST back to content-external failed. Once, right after content-external's pod starts, is expected (its Service is not routing yet) | Nothing if the retry 30 s later says `started`. Otherwise read ruuter-internal's log and check the network path and `CKB_CONTENT_EXTERNAL`; the tick is retried with backoff, never more than the interval apart |
+| `export_schedule.last_tick_result: http_300` (chart) / `http_500` (local), or `unreachable` | `http_*`: CKB's `pipeline/content-export` flow failed, usually its POST back to content-external, or Resql. `unreachable`: Ruuter-internal did not answer at all, e.g. while it restarts. `http_300` once, right after content-external's pod starts, is expected (its Service is not routing yet) | Nothing if the retry 30 s later says `started`. Otherwise read ruuter-internal's log and check the network path and `CKB_CONTENT_EXTERNAL`; the tick is retried with backoff, never more than the interval apart (`consecutive_tick_failures`, `next_tick_at`) |
+| `export_schedule.last_tick_result: no_agency` | CKB has no agency yet: not a failure, so the next tick is a full interval later | Create the agency in the backoffice ([Step 6](#step-6--first-run-bootstrap)); the next tick exports |
 | Every tick `busy` | A run, drain or reconcile holds the lock past the next tick | Read `duration_seconds`; lengthen the interval |
 | `document deletes unresolved; journalled for the drain`, and deleted documents still in the container | Azure refused the batch delete. The run still commits; the deletes wait in the journal | Check the credential can delete, and that Blob Batch requests reach the account. The drain retries every hour; `reconcile` shows the leftovers as `unrecorded_documents` |
 | Fewer documents in Azure than in the GUI | Only `finished` rows publish; uploaded files are never published | Compare `skipped_reasons` in the report, not totals |
 | A document stuck after an edit | Dead-lettered: its sidecar or content is invalid | [RUNBOOK.md — Dead-lettered documents](../RUNBOOK.md#dead-lettered-documents) |
+| `legacy_layout_waiting` above 0 for more than a day (run line, `/health` `last_run.legacy_layout_waiting_count`) | After an [upgrade](#upgrading-from-an-earlier-build): a document still in the earlier layout cannot republish, usually a row in `in_review` or a dead-lettered document. Its `metadata.json` stays indexed until it publishes. Quiet ticks are not affected | Find its id in the `waiting:` WARNING of the migrating run and check it in CKB ([RUNBOOK](../RUNBOOK.md#migrating-an-object-store-destination-to-self-describing-chunks)) |
 
 **Stopping and undoing:**
 
@@ -1008,7 +1039,13 @@ legacy manifest content/agencies/<agency>/manifest.json deleted
 A `legacy manifest ... could not be deleted` WARNING is retried on every
 commit; it is never a failed run. **Do not roll back past this build**
 without first copying the manifest back to its old key: an older build looks
-only there.
+only there
+([RUNBOOK](../RUNBOOK.md#manifest-location-temporary) has the copy command).
+
+The move is made by whatever loads the manifest first, not only an export:
+a `reconcile` without `--repair`, a `drain --dry-run` or a purge also moves
+it. To keep a rollback cheap, copy the manifest blob aside before running
+anything on the new build.
 
 **2. The chunks get their metadata.** The same run finds every document with
 a `metadata.json`, republishes it in full even though nothing changed in CKB,
@@ -1030,7 +1067,14 @@ The next run lists the container once more, finds nothing, and writes
 `/var/lib/content-external/_layout/<agency>.verified`. From then on a quiet tick
 never lists the container. If a run logs `document(s) left for the next run`
 or `could not list the destination for the earlier layout`, the run still
-succeeded and the next one retries.
+succeeded and a later one retries. A document named `waiting:` there (its row
+is in review, or a guard holds it) keeps its `metadata.json` until it can
+publish. The run records what is left in
+`/var/lib/content-external/_layout/<agency>.pending`, and later runs read that
+instead of listing, so a waiting document does not keep quiet ticks walking.
+`legacy_layout_waiting` (the run line, and `/health`'s
+`last_run.legacy_layout_waiting_count`) counts it, and the `.verified` marker
+appears only after it publishes.
 
 Check that no `metadata.json` is left (expect no output) and that a chunk
 carries `source_url`, `agency_id`, `chunk_count` and `source.page_title`:
@@ -1057,9 +1101,9 @@ Every setting is an environment variable of the content-external service.
 "Compose" means the root `.env` unless it says the `docker-compose.yml`
 service; "Helm" means a value under `contentExternal` in
 `charts/ckb/values.yaml`, overridden with `--set` in the deploy job.
-`CKB_RUUTER_INTERNAL` and `CKB_VAULT` are the exception: they are read from
-`constants.ini` (no defaults in code), and an environment variable of the
-same name overrides the file.
+`CKB_RUUTER_INTERNAL`, `CKB_VAULT` and `AZURE_SEARCH_ENDPOINT` are the
+exception: they are read from `constants.ini` (no defaults in code), and an
+environment variable of the same name overrides the file.
 
 ### Endpoints in constants.ini
 
@@ -1067,7 +1111,10 @@ Every service address the pipeline uses lives in the root
 [`constants.ini`](../../constants.ini), never in code. Compose mounts it from
 the checkout; Helm renders `charts/ckb/constants.ini` (a link to it) into
 ruuter-internal's and content-external's ConfigMaps, so on Helm a change means
-editing the file in the checkout the deploy job renders from. The defaults
+editing the file in the checkout the deploy job renders from. Two lines are
+the exception: they are per deployment, so the repo ships them empty and the
+chart sets them from values (`ruuterInternal.chatbotWidgetDomainId`,
+`contentExternal.azure.searchEndpoint`), with no file edit. The other defaults
 match the chart's own Service names and ports; change a line only if staging
 names or exposes that service differently.
 
@@ -1079,7 +1126,7 @@ names or exposes that service differently.
 | `CKB_RESQL` | `http://resql-ckb:8090/ckb` | ruuter-internal | The `content-external/*` read flows and `list_agencies`. Helm: must match `resqlCkb.nameOverride` and its port |
 | `CKB_USERS_RESQL` | `http://resql-users:8087/users` | ruuter-internal | The toggle read. Supplied by the surrounding Bürokratt deployment, not this chart (blocker 10) |
 | `BUROKRATT_CHATBOT_WIDGET_DOMAIN_ID` | empty | ruuter-internal | Which chatbot widget's toggle gates the export ([Step 7](#step-7--enable-the-schedule)). Helm: `ruuterInternal.chatbotWidgetDomainId`, no file edit |
-| `AZURE_SEARCH_ENDPOINT` | `https://{service_name}.search.windows.net` | content-external | The search indexer trigger ([2.5](#25-optional--the-azure-ai-search-indexer-secret)); `{service_name}` comes from the Vault secret. Read only while the trigger is on. Change it only for a sovereign cloud |
+| `AZURE_SEARCH_ENDPOINT` | empty; set it to `https://{service_name}.search.windows.net` (Helm: `contentExternal.azure.searchEndpoint`) | content-external | The search indexer trigger ([2.5](#25-optional--the-azure-ai-search-indexer-secret)); `{service_name}` is typed literally and filled from the Vault secret. Required only while the trigger is on; https:// only. Another host only for a sovereign cloud or a private endpoint |
 
 ruuter-internal and content-external read the file only at startup. On
 Compose restart them after a change; on Helm the `checksum/constants`
@@ -1174,6 +1221,6 @@ above:
 - [ ] Within one poll interval of switching the toggle OFF, `export_schedule.state` is `active` and `last_run` shows an export; within one of switching it ON, `inactive` and no further ticks
 - [ ] Drain and reconcile enabled; destructive flags on after a dry cycle
 - [ ] First real delete confirmed in Azure (no unresolved deletes; drain `still_unresolved=0`)
-- [ ] Indexer trigger (optional, 2.5): indexer, data source on `<prefix>/agencies/` with deletion detection, and index exist; `content-external/azure_search` holds an admin key; a run logs `indexer_trigger=triggered` and the indexer's history shows the run
-- [ ] Upgrade from an earlier build only: manifest under `content/_control/manifests/` and the old key gone; `legacy_records_removed_count` equals `legacy_layout_republished_count` and no `metadata.json` left; the next run `unchanged` with the `_layout/<agency>.verified` marker; no `metadata.json`/`manifest.json` documents left in the index
+- [ ] Indexer trigger (optional, 2.5): indexer, data source on `<prefix>/agencies/` with deletion detection, and index exist; `content-external/azure_search` holds an admin key; `AZURE_SEARCH_ENDPOINT` set to `https://{service_name}.search.windows.net` (Helm: `contentExternal.azure.searchEndpoint`); a run logs `indexer_trigger=triggered` and the indexer's history shows the run
+- [ ] Upgrade from an earlier build only: manifest blob copied aside before the first run (for rollback); manifest under `content/_control/manifests/` and the old key gone; no `metadata.json` left, or each one left named as `waiting:` and counted by `legacy_layout_waiting`; once it is 0, the next run `unchanged` with the `_layout/<agency>.verified` marker; no `metadata.json`/`manifest.json` documents left in the index
 - [ ] Alerts agreed with ops

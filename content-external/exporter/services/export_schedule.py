@@ -63,7 +63,9 @@ connection failure in the flow (an `error:` step only catches a status code),
 so the whole flow fails: HTTP 300 from the Ruuter image the chart runs, 500
 from a locally built one. Retrying is safe: the gate is asked again on
 every attempt, and an export a "failed" tick did start makes the retry answer
-`busy`. A settled answer (started, busy, a gate skip) is never retried.
+`busy`. A settled answer (started, busy, a gate skip, no agency yet) is never
+retried. /health tells the two failures apart: `unreachable` when Ruuter did
+not answer at all, `http_<status>` when it answered with a failed flow.
 
 Nothing here holds the lock while calling CKB: a /schedule request can
 arrive while a call is in flight, and takes it.
@@ -84,6 +86,7 @@ from exporter.services.run_state import utc_now_iso
 __all__ = [
     "CONTENT_EXPORT_PATH",
     "CONTENT_EXPORT_STATUS_PATH",
+    "NO_AGENCY",
     "TICK_RETRY_SECONDS",
     "CkbCallError",
     "CkbScheduleClient",
@@ -109,6 +112,9 @@ _DOMAIN_NOT_CONFIGURED = "chatbot_domain_not_configured"
 _DOMAIN_UNKNOWN = "chatbot_domain_unknown"
 # Recorded for an answer that is not a gate decision.
 _NO_DECISION = "no_decision"
+# A tick's answer when CKB has no agency yet: content-export.yml's returnEmpty
+# answers the empty agency list. Settled, like a gate skip.
+NO_AGENCY = "no_agency"
 
 # How long to wait before asking CKB again while the state is unknown.
 RESOLVE_RETRY_SECONDS = 60.0
@@ -146,7 +152,13 @@ _RUUTER_STATUS_HINTS = {300: _RUUTER_FAILURE_HINT, 500: _RUUTER_FAILURE_HINT}
 
 
 class CkbCallError(RuntimeError):
-    """CKB could not be asked, or did not answer with a JSON object."""
+    """CKB could not be asked, or did not answer with a JSON object.
+    `status_code` is the HTTP status when Ruuter answered with a failure,
+    None when it did not answer at all."""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class CkbScheduleClient(Protocol):
@@ -166,12 +178,20 @@ class RuuterScheduleClient:
         self._base_url = base_url.rstrip("/")
 
     def content_export(self) -> Mapping[str, Any]:
-        return self._get(CONTENT_EXPORT_PATH)
+        body = self._get(CONTENT_EXPORT_PATH)
+        if body == []:
+            # The flow's returnEmpty: no agency to export yet. CKB answered,
+            # and asking again sooner would not change that.
+            return {"status": "skipped", "reason": NO_AGENCY}
+        return _object(CONTENT_EXPORT_PATH, body)
 
     def content_export_status(self) -> Mapping[str, Any]:
-        return self._get(CONTENT_EXPORT_STATUS_PATH)
+        return _object(
+            CONTENT_EXPORT_STATUS_PATH, self._get(CONTENT_EXPORT_STATUS_PATH)
+        )
 
-    def _get(self, path: str) -> Mapping[str, Any]:
+    def _get(self, path: str) -> object:
+        """The flow's answer, unwrapped from Ruuter's envelope."""
         try:
             response = requests.get(self._base_url + path, timeout=_TIMEOUT)
         except requests.RequestException as exc:
@@ -184,7 +204,8 @@ class RuuterScheduleClient:
             # build. The status only, never the body or the URL.
             raise CkbCallError(
                 f"{path}: HTTP {response.status_code}"
-                f"{_RUUTER_STATUS_HINTS.get(response.status_code, '')}"
+                f"{_RUUTER_STATUS_HINTS.get(response.status_code, '')}",
+                status_code=response.status_code,
             )
         try:
             body = response.json()
@@ -193,10 +214,14 @@ class RuuterScheduleClient:
         # Ruuter wraps a flow's return value as {"response": value} unless the
         # flow opts out, so accept both shapes.
         if isinstance(body, dict) and set(body) == {"response"}:
-            body = body["response"]
-        if not isinstance(body, dict):
-            raise CkbCallError(f"{path}: the answer is not a JSON object")
+            return body["response"]
         return body
+
+
+def _object(path: str, body: object) -> Mapping[str, Any]:
+    if not isinstance(body, dict):
+        raise CkbCallError(f"{path}: the answer is not a JSON object")
+    return body
 
 
 @dataclass(frozen=True)
@@ -210,7 +235,8 @@ class ScheduleStatus:
     changed_at: str | None = None
     change_reason: str | None = None
     # The last tick: CKB's `status` (started / busy), or the gate's skip
-    # reason, or `unreachable`. Null until a tick has fired.
+    # reason, or `no_agency`; on a failure `unreachable` (no answer) or
+    # `http_<status>` (a failed flow). Null until a tick has fired.
     last_tick_at: str | None = None
     last_tick_result: str | None = None
     # The last read of the toggle, at startup or by a poll: the gate's reason,
@@ -526,9 +552,13 @@ class ExportSchedule:
         """Bring the next tick in: TICK_RETRY_SECONDS after the first failure,
         doubling after each further one, never later than the interval."""
         failures, delay = 0, 0.0
+        answered = exc.status_code is not None
+        what = "CKB's flow failed" if answered else "CKB did not answer"
         with self._lock:
             self._last_tick_at = utc_now_iso()
-            self._last_tick_result = "unreachable"
+            self._last_tick_result = (
+                f"http_{exc.status_code}" if answered else "unreachable"
+            )
             # A stop, or a stop and start, while CKB was being asked is newer
             # than this failure: it keeps the schedule and the count it set.
             current = self._state == "active" and self._generation == generation
@@ -544,15 +574,17 @@ class ExportSchedule:
         # exception type, never the URL or a body.
         if not current:
             logger.warning(
-                "content-external schedule tick failed: CKB did not answer (%s); "
-                "not retried, the schedule changed meanwhile",
+                "content-external schedule tick failed: %s (%s); not retried, "
+                "the schedule changed meanwhile",
+                what,
                 exc,
             )
             return
         logger.warning(
-            "content-external schedule tick failed (attempt %d): CKB did not "
-            "answer (%s); retrying in %ss",
+            "content-external schedule tick failed (attempt %d): %s (%s); "
+            "retrying in %ss",
             failures,
+            what,
             exc,
             delay,
         )

@@ -23,6 +23,7 @@ from exporter.services.export_schedule import (
     CONTENT_EXPORT_PATH,
     CONTENT_EXPORT_STATUS_PATH,
     DEFAULT_POLL_SECONDS,
+    NO_AGENCY,
     CkbCallError,
     ExportSchedule,
     RuuterScheduleClient,
@@ -534,7 +535,7 @@ def test_settled_tick_results_wait_a_full_interval(answer: Answer, result: str) 
 
 # What the chart's Ruuter image (v2.2.1) answered in minikube when the flow's
 # exportAgency step could not reach this not-yet-ready pod.
-STARTUP_FAILURE = CkbCallError("/pipeline/content-export: HTTP 300")
+STARTUP_FAILURE = CkbCallError("/pipeline/content-export: HTTP 300", status_code=300)
 
 
 def test_a_first_tick_that_fails_is_retried_within_a_minute() -> None:
@@ -548,7 +549,8 @@ def test_a_first_tick_that_fails_is_retried_within_a_minute() -> None:
     settle(schedule)
     assert ckb.export_calls == 1
     status = schedule.status()
-    assert status.last_tick_result == "unreachable"
+    # Ruuter answered, with a failed flow: not `unreachable`.
+    assert status.last_tick_result == "http_300"
     assert status.consecutive_tick_failures == 1
     assert status.next_tick_at is not None
 
@@ -566,6 +568,19 @@ def test_a_first_tick_that_fails_is_retried_within_a_minute() -> None:
     assert ckb.export_calls == 2
     run_for(schedule, clock, 1)
     assert ckb.export_calls == 3
+
+
+def test_a_tick_ruuter_does_not_answer_is_unreachable() -> None:
+    ckb = FakeCkb(
+        sync_answer=TOGGLE_OFF,
+        export_answer=CkbCallError("/pipeline/content-export: ConnectionError"),
+    )
+    schedule = make(ckb, Clock())
+
+    settle(schedule)
+
+    assert schedule.status().last_tick_result == "unreachable"
+    assert schedule.status().consecutive_tick_failures == 1
 
 
 def test_failed_ticks_back_off_up_to_the_interval() -> None:
@@ -604,6 +619,7 @@ def test_each_failed_tick_logs_a_warning_and_recovery_is_logged(
     warnings = [w for w in _warnings(caplog) if "tick failed" in w]
     assert len(warnings) == 2
     assert "(attempt 1)" in warnings[0]
+    assert "CKB's flow failed" in warnings[0]
     assert "HTTP 300" in warnings[0]
     assert "retrying in 30.0s" in warnings[0]
     assert "(attempt 2)" in warnings[1]
@@ -737,6 +753,44 @@ def test_the_client_accepts_an_unwrapped_answer(
     )
     client = RuuterScheduleClient("http://ruuter-internal:8089")
     assert client.content_export() == {"status": "started"}
+
+
+@pytest.mark.parametrize("body", [{"response": []}, []], ids=["wrapped", "bare"])
+def test_the_flows_empty_agency_list_is_a_settled_no_agency_skip(
+    monkeypatch: pytest.MonkeyPatch, body: object
+) -> None:
+    """content-export.yml's returnEmpty answers the agency list itself, `[]`,
+    when CKB has no agency yet. That is CKB's answer, not a failure: the
+    timer must not retry it every 30 s."""
+    monkeypatch.setattr(
+        "exporter.services.export_schedule.requests.get",
+        lambda url, timeout: _Response(body),
+    )
+    client = RuuterScheduleClient("http://ruuter-internal:8089")
+    assert client.content_export() == {"status": "skipped", "reason": NO_AGENCY}
+
+    ckb, clock = (
+        FakeCkb(sync_answer=TOGGLE_OFF, export_answer=dict(client.content_export())),
+        Clock(),
+    )
+    schedule = make(ckb, clock)
+    settle(schedule)
+    assert schedule.status().last_tick_result == NO_AGENCY
+    assert schedule.status().consecutive_tick_failures == 0
+    assert schedule.status().state == "active"
+    run_for(schedule, clock, HOUR - 1)
+    assert ckb.export_calls == 1
+
+
+def test_the_status_flow_still_refuses_a_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "exporter.services.export_schedule.requests.get",
+        lambda url, timeout: _Response([]),
+    )
+    with pytest.raises(CkbCallError):
+        RuuterScheduleClient("http://ruuter-internal:8089").content_export_status()
 
 
 @pytest.mark.parametrize(

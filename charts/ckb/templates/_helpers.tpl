@@ -194,7 +194,11 @@ gives: the link arrives as a text file holding "../../constants.ini".
 */}}
 {{/*
 content-external's constants.ini: the repo file (charts/ckb/constants.ini, a
-link to the root constants.ini), unchanged.
+link to the root constants.ini), with AZURE_SEARCH_ENDPOINT set from
+contentExternal.azure.searchEndpoint when that value is given. The repo ships
+that constant empty: the search service's address differs per deployment, so
+it is a value, as ruuterInternal.chatbotWidgetDomainId is. Only this pod's
+copy changes, so setting it does not restart ruuter-internal.
 
 Aborts the render when the file has no CKB_RUUTER_INTERNAL=http(s)://... line,
 because the exporter has no endpoint defaults in code and would crash-loop at
@@ -202,17 +206,41 @@ startup with "CKB_RUUTER_INTERNAL is empty". A Windows checkout causes exactly
 this: the link arrives as a text file holding "../../constants.ini". Skipped
 when contentExternal.env or extraEnv sets CKB_RUUTER_INTERNAL, which overrides
 the file.
+
+Also aborts, for the same reason, when the indexer trigger is on
+(azure.searchVaultSecretPath) and no https:// AZURE_SEARCH_ENDPOINT results;
+on a searchEndpoint that is not one https:// URL without whitespace (it is
+written into an ini line); and on a file without exactly one
+AZURE_SEARCH_ENDPOINT line to set.
 */}}
 {{- define "ckb.contentExternal.constantsIni" -}}
 {{- $ini := .Files.Get "constants.ini" -}}
 {{- $overridden := false -}}
+{{- $searchOverridden := false -}}
 {{- range concat (.Values.contentExternal.env | default list) (.Values.contentExternal.extraEnv | default list) -}}
 {{- if eq .name "CKB_RUUTER_INTERNAL" -}}
 {{- $overridden = true -}}
 {{- end -}}
+{{- if eq .name "AZURE_SEARCH_ENDPOINT" -}}
+{{- $searchOverridden = true -}}
+{{- end -}}
 {{- end -}}
 {{- if and (not $overridden) (not (regexMatch "(?m)^CKB_RUUTER_INTERNAL=https?://\\S+" $ini)) -}}
 {{- fail "charts/ckb/constants.ini has no CKB_RUUTER_INTERNAL=http(s)://... line, so content-external would refuse to start. On Windows the link checks out as a text file holding \"../../constants.ini\": render from Linux or CI" -}}
+{{- end -}}
+{{- $searchLine := "(?m)^AZURE_SEARCH_ENDPOINT=.*$" -}}
+{{- $searchEndpoint := (.Values.contentExternal.azure).searchEndpoint | default "" | trim -}}
+{{- if $searchEndpoint -}}
+{{- if not (regexMatch "^https://\\S+$" $searchEndpoint) -}}
+{{- fail (printf "contentExternal.azure.searchEndpoint must be one https:// URL (it is sent the search service's admin key), e.g. https://{service_name}.search.windows.net; got %q" $searchEndpoint) -}}
+{{- end -}}
+{{- if ne (len (regexFindAll $searchLine $ini -1)) 1 -}}
+{{- fail "contentExternal.azure.searchEndpoint is set, but charts/ckb/constants.ini has no single AZURE_SEARCH_ENDPOINT line to set. On Windows the link checks out as a text file: render from Linux or CI" -}}
+{{- end -}}
+{{- $ini = regexReplaceAllLiteral $searchLine $ini (printf "AZURE_SEARCH_ENDPOINT=%s" $searchEndpoint) -}}
+{{- end -}}
+{{- if and (.Values.contentExternal.azure).searchVaultSecretPath (not $searchOverridden) (not (regexMatch "(?m)^AZURE_SEARCH_ENDPOINT=https://\\S+" $ini)) -}}
+{{- fail "contentExternal.azure.searchVaultSecretPath switches the Azure AI Search indexer trigger on, which needs the search service's address: set contentExternal.azure.searchEndpoint, e.g. https://{service_name}.search.windows.net on the public cloud. content-external would otherwise refuse to start with \"AZURE_SEARCH_ENDPOINT is empty\"" -}}
 {{- end -}}
 {{- $ini -}}
 {{- end -}}

@@ -69,6 +69,11 @@ class LastRunSummary(BaseModel):
     # triggered / already_running / failed. The last two stay pending and the
     # next run asks again; null when unknown.
     indexer_trigger: str | None = None
+    # Documents still in the earlier object-store layout after the last run,
+    # the run line's `legacy_layout_waiting=`. Non-zero for more than a few
+    # runs means a document cannot republish (in review, held by a guard);
+    # the run's WARNING line names them.
+    legacy_layout_waiting_count: int = 0
 
 
 class ExportScheduleSummary(BaseModel):
@@ -84,6 +89,9 @@ class ExportScheduleSummary(BaseModel):
     changed_at: str | None = None
     change_reason: str | None = None
     last_tick_at: str | None = None
+    # `started` / `busy`, the gate's skip reason, or `no_agency`; a failed
+    # tick is `unreachable` (Ruuter did not answer) or `http_<status>` (it
+    # answered with a failed flow: 300 on the chart's image, 500 locally).
     last_tick_result: str | None = None
     poll_interval_seconds: float
     # The last read of the toggle, at startup or by a poll: the gate's reason
@@ -91,7 +99,7 @@ class ExportScheduleSummary(BaseModel):
     # the state is `unknown` it says why.
     last_poll_at: str | None = None
     last_poll_result: str | None = None
-    # Ticks in a row CKB did not answer (last_tick_result `unreachable`); 0
+    # Ticks in a row that failed (last_tick_result `unreachable` or `http_*`); 0
     # once one is answered. While above 0 the next tick is a retry, sooner
     # than the interval.
     consecutive_tick_failures: int = 0

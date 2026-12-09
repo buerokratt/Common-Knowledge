@@ -139,8 +139,13 @@ class IndexerTrigger:
         policy: BackoffPolicy = TRIGGER_POLICY,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        if not endpoint_template.startswith(("http://", "https://")):
-            raise ValueError("AZURE_SEARCH_ENDPOINT must be an http(s):// URL")
+        if not endpoint_template.startswith("https://"):
+            # The request carries the admin key in a header; over http:// it
+            # would leave in the clear before Azure could refuse it.
+            raise ValueError(
+                "AZURE_SEARCH_ENDPOINT must be an https:// URL: it is sent the "
+                "search service's admin key"
+            )
         self._secrets = secrets
         self._endpoint_template = endpoint_template
         self._marker = work_dir / PENDING_MARKER_FILENAME

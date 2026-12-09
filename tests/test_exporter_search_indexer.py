@@ -252,13 +252,22 @@ def test_an_endpoint_without_the_placeholder_is_used_as_it_stands(
 ) -> None:
     """A sovereign cloud's full host, or a test double."""
     azure = _Azure()
-    trigger = _trigger(tmp_path, azure, endpoint="http://mock-search:8080/")
+    trigger = _trigger(tmp_path, azure, endpoint="https://mock-search:8443/")
 
     trigger.after_run("run-1", changed=True, committed=True)
 
     assert azure.calls[0]["url"] == (
-        "http://mock-search:8080/indexers/content-indexer/run"
+        "https://mock-search:8443/indexers/content-indexer/run"
     )
+
+
+def test_a_plain_http_endpoint_is_refused_because_it_carries_the_admin_key(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match="https://"):
+        _trigger(
+            tmp_path, _Azure(), endpoint="http://{service_name}.search.windows.net"
+        )
 
 
 def test_the_indexer_name_is_a_quoted_path_segment(tmp_path: Path) -> None:
@@ -561,7 +570,13 @@ def _enable(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "line", ["", "AZURE_SEARCH_ENDPOINT=\n", "AZURE_SEARCH_ENDPOINT=ckb.example\n"]
+    "line",
+    [
+        "",
+        "AZURE_SEARCH_ENDPOINT=\n",
+        "AZURE_SEARCH_ENDPOINT=ckb.example\n",
+        "AZURE_SEARCH_ENDPOINT=http://{service_name}.search.windows.net\n",
+    ],
 )
 def test_startup_refuses_the_trigger_without_an_endpoint(
     clean_env: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, line: str
@@ -583,15 +598,19 @@ def test_the_endpoint_template_is_read_from_constants_ini(
     assert load_settings(files).azure_search_endpoint == ENDPOINT
 
 
-def test_the_repo_constants_ini_carries_the_endpoint_template(
+def test_the_repo_constants_ini_ships_the_endpoint_empty(
     clean_env: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The search service's address is per deployment (Helm:
+    contentExternal.azure.searchEndpoint), so the repo commits none. With the
+    trigger switched on, the empty line must fail startup by name, never run
+    without an address."""
+    monkeypatch.setenv("CONTENT_WORK_DIR", "/var/lib/content-external")
+    assert load_settings().azure_search_endpoint == ""
+
     _enable(monkeypatch)
-
-    settings = load_settings()
-
-    assert settings.azure_search_endpoint.startswith("https://")
-    assert "{service_name}" in settings.azure_search_endpoint
+    with pytest.raises(ConfigurationError, match="AZURE_SEARCH_ENDPOINT is empty"):
+        load_settings()
 
 
 def test_the_endpoint_is_not_required_while_the_trigger_is_off(

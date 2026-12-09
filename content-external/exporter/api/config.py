@@ -634,7 +634,8 @@ class Settings(BaseSettings):
     # at this Vault path holds service_name, indexer_name and admin_key; the
     # address is AZURE_SEARCH_ENDPOINT, from constants.ini, a template whose
     # {service_name} is filled from the secret. No default for either: an
-    # endpoint is deployment configuration, never code.
+    # endpoint is deployment configuration, never code, and the repo's
+    # constants.ini ships it empty (Helm: contentExternal.azure.searchEndpoint).
     azure_search_vault_secret_path: str = ""
     azure_search_endpoint: str = ""
 
@@ -1099,9 +1100,16 @@ def load_settings(constants_files: Sequence[Path] | None = None) -> Settings:
     return settings
 
 
-def _endpoint_problem(name: str, value: str) -> str | None:
+def _endpoint_problem(name: str, value: str, *, https_only: bool = False) -> str | None:
     if not value.strip():
         return f"{name} is empty"
+    if https_only and not value.startswith("https://"):
+        # This endpoint is sent an admin credential in a header: a mistyped
+        # http:// would send it in the clear before the server could refuse.
+        return (
+            f"{name} must be an https:// URL (it is sent an admin key), got "
+            f"{sanitize_sensitive_text(value)!r}"
+        )
     if not value.startswith(("http://", "https://")):
         return (
             f"{name} must be an http(s):// URL, got {sanitize_sensitive_text(value)!r}"
@@ -1116,14 +1124,19 @@ def assert_endpoints_configured(settings: Settings) -> None:
     was not mounted, or does not define it. CKB_RUUTER_INTERNAL is always
     needed: it is the only way this service reaches CKB. CKB_VAULT only when
     something reads Vault (Settings.vault_is_required), and
-    AZURE_SEARCH_ENDPOINT only when the indexer trigger is on.
+    AZURE_SEARCH_ENDPOINT only when the indexer trigger is on, and then only
+    over https, because it is sent the search service's admin key.
     """
     problems = [_endpoint_problem("CKB_RUUTER_INTERNAL", settings.ckb_ruuter_internal)]
     if settings.vault_is_required:
         problems.append(_endpoint_problem("CKB_VAULT", settings.ckb_vault))
     if settings.search_indexer_enabled:
         problems.append(
-            _endpoint_problem("AZURE_SEARCH_ENDPOINT", settings.azure_search_endpoint)
+            _endpoint_problem(
+                "AZURE_SEARCH_ENDPOINT",
+                settings.azure_search_endpoint,
+                https_only=True,
+            )
         )
     found = [problem for problem in problems if problem]
     if found:

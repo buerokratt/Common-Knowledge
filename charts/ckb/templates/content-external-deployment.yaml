@@ -87,8 +87,9 @@ spec:
             {{- with .Values.contentExternal.azure.searchVaultSecretPath }}
             # The Azure AI Search indexer trigger: a run that changed the
             # container asks the indexer to run. Its address is
-            # AZURE_SEARCH_ENDPOINT in constants.ini; its names and admin key
-            # are in this Vault secret.
+            # AZURE_SEARCH_ENDPOINT in this pod's constants.ini, from
+            # azure.searchEndpoint; its names and admin key are in this Vault
+            # secret.
             - name: AZURE_SEARCH_VAULT_SECRET_PATH
               value: {{ . | quote }}
             {{- end }}

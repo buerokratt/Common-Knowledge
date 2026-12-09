@@ -58,11 +58,15 @@ and `/health` does not move. Act on the `reason`:
 | `chatbot_domain_unknown` | content-external logs one WARNING naming the value: `BUROKRATT_CHATBOT_WIDGET_DOMAIN_ID=<value> is not an active chatbot widget domain`. The UUID is not an active row in the chatbot's `widget_domains`. Check it for typos and confirm the domain is active. |
 | `toggle_unreadable` | `resql-users` failed or is down. Check its log and its connection to the chatbot's `byk` database. |
 
-A tick CKB does not answer (`last_tick_result` `unreachable`) is retried
-after 30 s, then 60 s, 120 s and so on, never more than the interval apart
+A failed tick (`last_tick_result` `unreachable` when Ruuter did not answer,
+`http_<status>` when its flow failed) is retried after 30 s, then 60 s, 120 s
+and so on, never more than the interval apart
 ([A failed tick is retried](README.md#a-failed-tick-is-retried)). Each attempt
-logs `content-external schedule tick failed (attempt N): CKB did not answer
-(/pipeline/content-export: HTTP …); retrying in …s`.
+logs `content-external schedule tick failed (attempt N): CKB's flow failed
+(/pipeline/content-export: HTTP …); retrying in …s`, or `CKB did not answer
+(/pipeline/content-export: ConnectionError)` when Ruuter itself is down.
+`last_tick_result: no_agency` is not a failure: CKB has no agency yet, and the
+next tick is a full interval later.
 
 - **One such WARNING right after the pod starts on Kubernetes, then `tick:
   started after 1 failed attempt`.** Expected and harmless: the tick fired
@@ -241,11 +245,16 @@ drain, a purge or a `reconcile --repair`. See
    A query key cannot run an indexer: use an admin key. On a central Vault the
    path sits under the platform team's prefix
    ([docs/staging-deployment.md](docs/staging-deployment.md), §2.4).
-3. **Set the variable.** Compose: `AZURE_SEARCH_VAULT_SECRET_PATH=content-external/azure_search`
-   in the root `.env`, then recreate `content-external`. Helm:
-   `--set contentExternal.azure.searchVaultSecretPath=content-external/azure_search`.
-   `AZURE_SEARCH_ENDPOINT` already sits in `constants.ini`
-   (`https://{service_name}.search.windows.net`).
+3. **Set the address and the variable.** The repo ships
+   `AZURE_SEARCH_ENDPOINT` empty. On the public cloud set it to
+   `https://{service_name}.search.windows.net`, braces included:
+   `{service_name}` is filled from the secret. https:// only.
+   - Compose: that line in the root `constants.ini`, plus
+     `AZURE_SEARCH_VAULT_SECRET_PATH=content-external/azure_search` in the
+     root `.env`, then recreate `content-external`.
+   - Helm: `--set 'contentExternal.azure.searchEndpoint=https://{service_name}.search.windows.net'`
+     and `--set contentExternal.azure.searchVaultSecretPath=content-external/azure_search`.
+     Rendering refuses the second without the first.
 4. **Check the next run that changes something:** its `content-external run`
    line should say `indexer_trigger=triggered`, followed by `content-external
    indexer ... outcome=triggered`. The indexer's execution history in the
@@ -1075,18 +1084,33 @@ hand, does it:
    manifest at all. Expect
    `earlier layout: N metadata.json removed, 0 document(s) left for the next
    run` and `legacy_records_removed_count` = N.
-   A document whose republish failed this run keeps its `metadata.json`. That
-   file is what finds the document again next run, so a document is never
-   left with its record nowhere.
-4. The next run lists again, finds nothing and writes
+   A document whose republish did not land this run (it failed, or its row
+   is in review, or a guard held it) keeps its `metadata.json`, so a
+   document is never left with its record nowhere. The WARNING then names
+   it: `N document(s) left for the next run (waiting: <ids>; removal failed:
+   <ids>)`, and the report's `legacy_layout_waiting_count` (the run line's
+   `legacy_layout_waiting=`, and `/health`'s `last_run`) counts it.
+4. The run records what is left in
+   `$CONTENT_WORK_DIR/_layout/<agency>.pending`. Later runs read that
+   instead of listing. A document only waiting does not stop Gate 1 from
+   skipping a quiet tick: it is retried by the next run that walks, when its
+   row changes in CKB or a held-back document makes the run walk. A failed
+   removal does stop Gate 1, so it is retried next tick.
+5. Once nothing is left, the next run lists again, finds nothing and writes
    `$CONTENT_WORK_DIR/_layout/<agency>.verified`. From then on a quiet tick
    does not list the destination at all.
+
+`legacy_layout_waiting` above 0 for more than a day means a document cannot
+republish. Look its id up in CKB: a `source_file` stuck in `in_review`, or a
+dead-lettered document (see `dead_lettered=`). Its chunks stay without the
+record, and its `metadata.json` stays indexed, until it publishes.
 
 A failure in the listing or in a removal is a WARNING, never the run's
 failure, and the next run retries it. If a removal fails, the next run
 republishes those documents again before retrying, which costs time but
 nothing else. A blob store that cannot list (an S3 gateway without
-ListObjectsV2) cannot be checked, so the export does nothing there. Purge and
+ListObjectsV2) cannot be checked, so the export does nothing there, logs a
+WARNING each run, and never writes the `.verified` marker. Purge and
 re-export it as in "Purging an agency" if it was exported before this change.
 
 To check, read one blob as in "First deployment (bootstrap)" step 3. It
@@ -1132,7 +1156,12 @@ moves back. That revert also deletes the migration fallback described below.
 finds no manifest at the new key. It then reads the old key, checks that
 manifest exactly as a normal load would, writes the same bytes to the new
 key, and deletes the old blob. Every run loads the manifest, `unchanged`
-runs included, so this happens on the very first tick. Logs:
+runs included, so this happens on the very first tick. **So does any other
+operation that loads it, read-only ones included:** the first `reconcile`
+without `--repair`, `drain --dry-run`, or purge after the upgrade writes the
+new key and deletes the old one, under the run lock. If you need the old key
+untouched (to keep a rollback cheap), take the copy below before running
+anything. Logs:
 
 ```
 manifest migrated from content/agencies/<id>/manifest.json to content/_control/manifests/<id>/manifest.json

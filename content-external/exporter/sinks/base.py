@@ -410,7 +410,9 @@ class ContentSink(ABC):
         document and cannot join it to the chunks. The coordinator republishes
         each document named here, so its chunks carry the record, then removes
         the legacy object (`remove_legacy_records`). A sink that never had an
-        earlier layout finds none, which is the default."""
+        earlier layout finds none, which is the default. A sink that had one
+        but cannot look raises NotSupported: an empty answer means "listed,
+        and found none", which the coordinator records as verified."""
         return self._legacy_record_documents()
 
     def remove_legacy_records(self, document_ids: Sequence[str]) -> DeleteOutcome[str]:

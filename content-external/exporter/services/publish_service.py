@@ -172,6 +172,16 @@ content_changed) and `legacy_records_removed_count`, which also asks the
 search indexer to run. A listing or a removal that fails is logged, never the
 run's failure; the next run tries again.
 
+A document can wait in the earlier layout for many runs: a row back in
+review, a document a guard holds. So the run, after its commit, records what
+is left (services/layout_marker.py's LegacyLayoutState): later runs read that
+instead of listing, a document already waiting does not keep Gate 1 from
+skipping, and its manifest entry is carried as it was before the distrust,
+so it alone does not withhold the watermark either. Any run that walks (a
+CKB change, a held-back document's withheld watermark) retries it. The run
+reports `legacy_layout_waiting_count`, on `unchanged` runs too, and names
+the documents in its log.
+
 A PENDING RE-CHUNK (L18) on a sink that declares rechunk_requires_ack fails
 the run before Gate 1, having sent nothing, unless the CLI passed
 --accept-rechunk: on the llm-module sink a fingerprint change is a full
@@ -237,7 +247,11 @@ from exporter.services.deletion_dispatch import (
 )
 from exporter.services.deletion_journal import DeletionJournal, agency_journals
 from exporter.services.document_source import DocumentSource
-from exporter.services.layout_marker import LayoutVerifiedMarker
+from exporter.services.layout_marker import (
+    LayoutVerifiedMarker,
+    LegacyLayoutState,
+    PendingLegacyLayout,
+)
 from exporter.services.locking import run_lock
 from exporter.services.manifest_service import ManifestService
 from exporter.services.run_log import log_run_outcome
@@ -712,12 +726,16 @@ class PublishCoordinator:
         on_disk = agency_journals(self._work_dir, agency_id)
         unreconciled = [j for j in on_disk if not j.is_closed()]
         # Before Gate 1: an unchanged destination in the earlier layout would
-        # otherwise be skipped for as long as CKB stays quiet.
-        legacy = self._find_legacy_layout(run_id)
+        # otherwise be skipped for as long as CKB stays quiet. A document a
+        # committed run already tried and could not republish does not keep
+        # it walking on its own: only a CKB change can move it, and that
+        # walks anyway.
+        found = self._find_legacy_layout(run_id)
+        legacy = found.remaining
         if (
             not unreconciled
             and not any(j.needs_mirror() for j in on_disk)
-            and not legacy
+            and not legacy - found.waiting
             and can_skip_run(previous, watermark, self._fingerprint, force=force)
         ):
             # Gate 1 (E4): nothing read, nothing written; see the module
@@ -727,15 +745,24 @@ class PublishCoordinator:
                 run_id,
                 agency_id,
             )
+            if legacy:
+                logger.info(
+                    "run %s: %d document(s) still in the earlier layout, waiting "
+                    "for CKB to change: %s",
+                    run_id,
+                    len(legacy),
+                    _ids_for_log(legacy),
+                )
             return replace(
                 self._report(run_id, "unchanged", started_at),
                 dead_lettered_count=self._dead_letter_size(),
+                legacy_layout_waiting_count=len(legacy),
                 **_outcome_fields(progress),
             )
-        entries = _distrust_legacy(
-            _distrust({} if previous is None else previous.documents, unreconciled),
-            legacy,
+        trusted = _distrust(
+            {} if previous is None else previous.documents, unreconciled
         )
+        entries = _distrust_legacy(trusted, legacy)
         rows = self._source.list_documents(agency_id)
         if not rows and entries:
             raise EmptyEnumerationError(
@@ -778,7 +805,9 @@ class PublishCoordinator:
         )
         self._delete_documents(progress, journal)
         # Before the commit, after the republish: see _remove_legacy_records.
-        legacy_removed = self._remove_legacy_records(run_id, legacy, entries, progress)
+        legacy_removed, legacy_left = self._remove_legacy_records(
+            run_id, legacy, entries, progress
+        )
 
         diff, manifest = self._next_manifest(
             previous,
@@ -788,8 +817,10 @@ class PublishCoordinator:
             # Then the documents it should have published and did not, which
             # the next run must not skip either.
             advance_watermark=progress.observed_full_corpus and not progress.held_back,
+            restore=_distrusted_only_as_legacy(trusted, legacy),
         )
         self._commit(manifest, marker)  # F6: the commit point.
+        self._record_legacy_layout(run_id, legacy, legacy_left)
         close_and_mirror_journals(
             run_id, [*unreconciled, journal], [*on_disk, journal], self._manifests
         )
@@ -812,6 +843,7 @@ class PublishCoordinator:
                 legacy & entries.keys() & progress.published
             ),
             legacy_records_removed_count=legacy_removed,
+            legacy_layout_waiting_count=len(legacy_left.remaining),
             source_url_fallback_count=progress.source_url_fallback,
             source_url_mismatch_count=progress.source_url_mismatch,
             run_observed_full_corpus=progress.observed_full_corpus,
@@ -906,21 +938,34 @@ class PublishCoordinator:
 
     # -- the earlier object-store layout -----------------------------------
 
-    def _find_legacy_layout(self, run_id: str) -> frozenset[str]:
-        """The documents the destination still holds in its earlier layout;
-        see the module docstring. Only a sink whose record lives in its
-        chunks ever had one (a capability, never a sink name: A13). A listing
-        that finds none is remembered (services/layout_marker.py), so a quiet
-        tick lists only until a destination is verified. A listing that
-        fails is not the run's failure: the export proceeds without the
-        migration, and the next run lists again."""
+    def _legacy_state(self) -> LegacyLayoutState:
+        return LegacyLayoutState(
+            self._work_dir, agency_id=self.agency_id, sink_id=self._sink.sink_id
+        )
+
+    def _find_legacy_layout(self, run_id: str) -> PendingLegacyLayout:
+        """The documents the destination still holds in its earlier layout,
+        and those among them a committed run already tried and could not
+        republish; see the module docstring. Only a sink whose record lives
+        in its chunks ever had one (a capability, never a sink name: A13).
+
+        A listing that finds none is remembered (services/layout_marker.py),
+        so a quiet tick lists only until a destination is verified; while a
+        migration is unfinished, what the last committed run left is read
+        instead of listing. A listing that fails is not the run's failure:
+        the export proceeds without the migration, and the next run lists
+        again."""
+        none = PendingLegacyLayout(remaining=frozenset(), waiting=frozenset())
         if not self._sink.capabilities.record_in_chunks:
-            return frozenset()
+            return none
         marker = LayoutVerifiedMarker(
             self._work_dir, agency_id=self.agency_id, sink_id=self._sink.sink_id
         )
         if marker.present():
-            return frozenset()
+            return none
+        pending = self._legacy_state().load()
+        if pending is not None and pending.remaining:
+            return pending
         try:
             legacy = self._sink.legacy_record_documents()
         except (StoreError, NotSupported) as exc:
@@ -932,7 +977,7 @@ class PublishCoordinator:
                 type(exc).__name__,
                 sanitize_sensitive_text(str(exc)),
             )
-            return frozenset()
+            return none
         if not legacy:
             try:
                 marker.create(run_id)
@@ -943,7 +988,7 @@ class PublishCoordinator:
                     run_id,
                     type(exc).__name__,
                 )
-            return frozenset()
+            return none
         logger.info(
             "run %s: %d document(s) are in the earlier layout (a metadata.json "
             "beside chunks without the record); republishing them and removing "
@@ -951,7 +996,7 @@ class PublishCoordinator:
             run_id,
             len(legacy),
         )
-        return legacy
+        return PendingLegacyLayout(remaining=legacy, waiting=frozenset())
 
     def _remove_legacy_records(
         self,
@@ -959,19 +1004,21 @@ class PublishCoordinator:
         legacy: frozenset[str],
         entries: Mapping[str, ManifestDocumentEntry],
         progress: _Progress,
-    ) -> int:
+    ) -> tuple[int, PendingLegacyLayout]:
         """Remove the earlier layout's metadata.json for every document that
-        no longer needs it, and return how many were removed.
+        no longer needs it. Returns how many were removed, and what is left:
+        every document still holding one, and those among them waiting for a
+        republish that did not land.
 
         After the republish and before the commit. A published document whose
         republish did not land this run (failed, held, skipped, or past a
         --limit) still has chunks without the record, so its metadata.json
-        stays: it is what finds the document again next run. Every other one
-        goes, a deleted document's included (its delete already took it, so
-        it reports missing). A failure is logged, never the run's: the
+        stays: it is what finds the document again. Every other one goes, a
+        deleted document's included (its delete already took it, so it
+        reports missing). A failure is logged, never the run's: the
         metadata.json that stayed is retried next run."""
         if not legacy:
-            return 0
+            return 0, PendingLegacyLayout(remaining=frozenset(), waiting=frozenset())
         deleted = {
             change.document_id
             for change in progress.changes
@@ -988,17 +1035,48 @@ class PublishCoordinator:
                 type(exc).__name__,
                 sanitize_sensitive_text(str(exc)),
             )
-            return 0
-        left = len(waiting) + len(outcome.unresolved)
-        log = logger.warning if left else logger.info
-        log(
-            "run %s: earlier layout: %d metadata.json removed, %d document(s) "
-            "left for the next run",
-            run_id,
-            len(outcome.deleted),
-            left,
+            return 0, PendingLegacyLayout(remaining=legacy, waiting=waiting)
+        left = PendingLegacyLayout(
+            remaining=waiting | frozenset(outcome.unresolved), waiting=waiting
         )
-        return len(outcome.deleted)
+        if left.remaining:
+            # Ids only (F13). A document waiting for more than a few runs
+            # cannot republish: a row in review, or one a guard holds.
+            logger.warning(
+                "run %s: earlier layout: %d metadata.json removed, %d document(s) "
+                "left for the next run (waiting: %s; removal failed: %s)",
+                run_id,
+                len(outcome.deleted),
+                len(left.remaining),
+                _ids_for_log(waiting),
+                _ids_for_log(frozenset(outcome.unresolved)),
+            )
+        else:
+            logger.info(
+                "run %s: earlier layout: %d metadata.json removed, 0 document(s) "
+                "left for the next run",
+                run_id,
+                len(outcome.deleted),
+            )
+        return len(outcome.deleted), left
+
+    def _record_legacy_layout(
+        self, run_id: str, legacy: frozenset[str], left: PendingLegacyLayout
+    ) -> None:
+        """After the commit: remember what the migration left, so later runs
+        need no listing and only what can still move keeps Gate 1 from
+        skipping (services/layout_marker.py). A record that cannot be written
+        costs a listing next run, nothing more."""
+        if not legacy:
+            return
+        try:
+            self._legacy_state().save(run_id, left)
+        except OSError as exc:
+            logger.warning(
+                "run %s: the pending layout record could not be written: %s",
+                run_id,
+                type(exc).__name__,
+            )
 
     # -- before Gate 1: a pending re-chunk (L18) ---------------------------
 
@@ -1484,10 +1562,18 @@ class PublishCoordinator:
         watermark: AgencyWatermark,
         *,
         advance_watermark: bool,
+        restore: Mapping[str, ManifestDocumentEntry] | None = None,
     ) -> tuple[DiffResult, Manifest]:
         """The manifest describing `progress`, for the final commit or a
         first-run checkpoint, which therefore cannot drift apart. An entry
-        left UNCONFIRMED_FINGERPRINT always withholds the watermark."""
+        left UNCONFIRMED_FINGERPRINT always withholds the watermark.
+
+        `restore` holds the entries this run distrusted only because their
+        document is in the earlier layout. One that did not publish is
+        carried as it was before that distrust: the pending layout record,
+        not the manifest, finds it again, and carrying the distrust would
+        withhold the watermark on every run for as long as it cannot
+        publish (a row in review)."""
         diff = self._assemble(previous, progress)
         documents = record(
             diff,
@@ -1495,6 +1581,14 @@ class PublishCoordinator:
             tails_deleted=progress.tails_deleted,
             processed_at=progress.synced_at,
         )
+        for document_id, entry in (restore or {}).items():
+            carried = documents.get(document_id)
+            if (
+                document_id not in progress.published
+                and carried is not None
+                and carried.chunker_fingerprint == UNCONFIRMED_FINGERPRINT
+            ):
+                documents[document_id] = entry
         for document_id in documents.keys() & progress.unconfirmed:
             documents[document_id] = replace(
                 documents[document_id], chunker_fingerprint=UNCONFIRMED_FINGERPRINT
@@ -1689,6 +1783,7 @@ class PublishCoordinator:
             stale_sweep=report.stale_sweep,
             rechunk=report.rechunk,
             indexer_trigger=report.indexer_trigger,
+            legacy_layout_waiting=report.legacy_layout_waiting_count,
         )
         if self._run_state is not None:
             self._run_state.record(
@@ -1702,6 +1797,7 @@ class PublishCoordinator:
                 stale_swept_count=report.stale_swept_count,
                 rechunk=report.rechunk,
                 indexer_trigger=report.indexer_trigger,
+                legacy_layout_waiting_count=report.legacy_layout_waiting_count,
             )
 
 
@@ -1768,6 +1864,32 @@ def _distrust_legacy(
         )
         for document_id, entry in entries.items()
     }
+
+
+def _distrusted_only_as_legacy(
+    trusted: Mapping[str, ManifestDocumentEntry], legacy: frozenset[str]
+) -> Mapping[str, ManifestDocumentEntry]:
+    """The entries _distrust_legacy marked that nothing else distrusted, as
+    they were before: what _next_manifest's `restore` carries for a legacy
+    document that did not publish. One a journal distrusted stays distrusted."""
+    return {
+        document_id: trusted[document_id]
+        for document_id in trusted.keys() & legacy
+        if trusted[document_id].chunker_fingerprint != UNCONFIRMED_FINGERPRINT
+    }
+
+
+_IDS_IN_A_LOG_LINE = 20
+
+
+def _ids_for_log(ids: frozenset[str]) -> str:
+    """Sorted document ids for a log line, at most _IDS_IN_A_LOG_LINE of them
+    (ids only, F13), or `-` for none."""
+    if not ids:
+        return "-"
+    shown = sorted(ids)[:_IDS_IN_A_LOG_LINE]
+    more = len(ids) - len(shown)
+    return ",".join(shown) + (f" and {more} more" if more else "")
 
 
 def _check_read(row: DocumentRef, read: ReadDocument) -> None:
