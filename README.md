@@ -377,7 +377,7 @@ The five Python services in this repo — `cleaning`, `data-export`, `file-proce
 - **No more per-service `requirements.txt`.** Each service's runtime dependencies are declared in the top-level `pyproject.toml` under `[project.optional-dependencies]` (one group per service). The shared dev toolchain (ruff, pyright, pytest, pre-commit, …) lives under `[dependency-groups].dev`.
 - **One lockfile (`uv.lock`) at the repo root** covers every service and the dev tools. CI fails if the lockfile drifts from `pyproject.toml`.
 - **All versions are pinned exactly with `==`.** No `>=`, no `~=`. Bumping a dep is an explicit, reviewable change.
-- **Single Python version (`3.12.10`)** declared in `.python-version` and `requires-python = "==3.12.10"`. Both [uv](https://docs.astral.sh/uv/) and pyright read it.
+- **Single Python version (`3.12.16`)** declared in `.python-version` and `requires-python = "==3.12.16"`. Both [uv](https://docs.astral.sh/uv/) and pyright read it.
 - **Docker images consume the same `pyproject.toml` + `uv.lock`** via `uv sync --frozen --no-dev --extra <service>` into `/opt/venv`. Local dev and CI install from exactly the same lock as the runtime image.
 
 #### Repository layout
@@ -385,7 +385,7 @@ The five Python services in this repo — `cleaning`, `data-export`, `file-proce
 ```
 pyproject.toml         # all deps + tool config (ruff, pyright)
 uv.lock                # locked versions for every extra
-.python-version        # 3.12.10
+.python-version        # 3.12.16
 pytest.ini             # test config (pythonpath = cleaning)
 .pre-commit-config.yaml
 .gitleaks.toml         # gitleaks rules + allowlists
@@ -448,7 +448,7 @@ uv run ruff check --fix .        # lint + auto-fix safe issues
 Pinned to `pyright==1.1.405`. Config in `[tool.pyright]` of `pyproject.toml`:
 
 - `typeCheckingMode = "standard"` (not strict — strict would require a much bigger annotation pass).
-- `pythonVersion = "3.12.10"`, reads `venvPath = "."` + `venv = ".venv"`.
+- `pythonVersion = "3.12.16"`, reads `venvPath = "."` + `venv = ".venv"`.
 - `include` lists the five service dirs; `tests/` is excluded from the type-check pass (tests rely on dynamic `unittest.mock` patches that fight strict typing).
 - **Per-service `executionEnvironments`** scope each service's import resolution to its own directory. Both `scheduler/api/` and `scrapper/api/` exist as siblings, and a single global `extraPaths` would make `from api.models import …` always pick the alphabetically-first match. Each `[[tool.pyright.executionEnvironments]]` block mirrors what `Dockerfile WORKDIR=/app + COPY <service>/ /app/` does at runtime.
 
@@ -488,7 +488,7 @@ docker run --rm -v "$PWD":/code zricethezav/gitleaks:latest \
 Pinned to `pre-commit==4.3.0`. Hooks defined in `.pre-commit-config.yaml`:
 
 - `ruff-pre-commit` (`v0.13.3`) — format + lint
-- `uv-pre-commit` (`0.11.8`) — `uv lock --check` so a dep change can't land without the lockfile update
+- `uv-pre-commit` (`0.13.13`) — `uv lock --check` so a dep change can't land without the lockfile update
 - `gitleaks` (`v8.21.2`)
 
 ```bash

@@ -2,7 +2,7 @@
 name = "common-knowledge"
 version = "0.1.0"
 description = "Bürokratt Common-Knowledge Python services"
-requires-python = "==3.12.10"
+requires-python = "==3.12.16"
 dependencies = []
 
 [project.optional-dependencies]
@@ -153,7 +153,7 @@ docstring-code-format = false
 docstring-code-line-length = "dynamic"
 
 [tool.pyright]
-pythonVersion = "3.12.10"
+pythonVersion = "3.12.16"
 venvPath = "."
 venv = ".venv"
 
