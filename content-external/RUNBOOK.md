@@ -58,6 +58,24 @@ and `/health` does not move. Act on the `reason`:
 | `chatbot_domain_unknown` | content-external logs one WARNING naming the value: `BUROKRATT_CHATBOT_WIDGET_DOMAIN_ID=<value> is not an active chatbot widget domain`. The UUID is not an active row in the chatbot's `widget_domains`. Check it for typos and confirm the domain is active. |
 | `toggle_unreadable` | `resql-users` failed or is down. Check its log and its connection to the chatbot's `byk` database. |
 
+A tick CKB does not answer (`last_tick_result` `unreachable`) is retried
+after 30 s, then 60 s, 120 s and so on, never more than the interval apart
+([A failed tick is retried](README.md#a-failed-tick-is-retried)). Each attempt
+logs `content-external schedule tick failed (attempt N): CKB did not answer
+(/pipeline/content-export: HTTP …); retrying in …s`.
+
+- **One such WARNING right after the pod starts on Kubernetes, then `tick:
+  started after 1 failed attempt`.** Expected and harmless: the tick fired
+  before the readiness probe let the Service route CKB's POST back to this
+  pod, so the flow answered 500. Nothing to do.
+- **The attempt count keeps rising** (`/health`'s
+  `export_schedule.consecutive_tick_failures`). Read ruuter-internal's log for
+  the failing step of `pipeline/content-export`. HTTP 300 or 500 with an empty
+  body means the flow is not deployed; a failed `exportAgency` step means
+  ruuter-internal cannot reach `CKB_CONTENT_EXTERNAL` (check that constant
+  and this pod's readiness); a failed gate step means `resql-users` is down.
+  `next_tick_at` says when the next attempt is due.
+
 The CLI (`run_sync`, `run_ops`) ignores the gate. Check the toggle before
 exporting by hand while it is ON.
 

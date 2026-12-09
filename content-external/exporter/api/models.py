@@ -87,6 +87,12 @@ class ExportScheduleSummary(BaseModel):
     # the state is `unknown` it says why.
     last_poll_at: str | None = None
     last_poll_result: str | None = None
+    # Ticks in a row CKB did not answer (last_tick_result `unreachable`); 0
+    # once one is answered. While above 0 the next tick is a retry, sooner
+    # than the interval.
+    consecutive_tick_failures: int = 0
+    # When the next tick is due; null unless the state is `active`.
+    next_tick_at: str | None = None
 
 
 class HealthResponse(BaseModel):

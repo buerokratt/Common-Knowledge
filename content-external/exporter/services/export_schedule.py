@@ -21,7 +21,9 @@ States:
             answer, so a container that boots before Ruuter settles once
             Ruuter is up.
   active    The toggle is OFF. One tick at once, then one every
-            EXPORT_SCHEDULE_INTERVAL_SECONDS, measured from that first tick.
+            EXPORT_SCHEDULE_INTERVAL_SECONDS, measured from the last tick
+            CKB answered. A tick CKB does not answer is retried sooner (see
+            "A failed tick" below).
   inactive  The toggle is ON, or CKB's gate said skip for another settled
             reason (no domain configured, unknown domain). No tick fires;
             only the poll runs.
@@ -51,6 +53,17 @@ It reads the toggle again and, only while it is OFF, POSTs
 /export_agency_async back to this service. The gate stays the one judge of
 whether an export runs; this timer only decides when CKB is asked.
 
+A failed tick — CKB did not answer, or answered anything but 200 — is retried
+after TICK_RETRY_SECONDS, doubling at each further failure up to the interval,
+rather than a full interval later. The case it exists for: on Kubernetes the
+first tick fires about a second after this pod starts, and the flow's POST
+back to /export_agency_async goes through this service's own Service, which
+routes nothing until the readiness probe passes. Ruuter cannot catch that
+connection failure in the flow (an `error:` step only catches a status code),
+so the whole flow answers 500. Retrying is safe: the gate is asked again on
+every attempt, and an export a "failed" tick did start makes the retry answer
+`busy`. A settled answer (started, busy, a gate skip) is never retried.
+
 Nothing here holds the lock while calling CKB: a /schedule request can
 arrive while a call is in flight, and takes it.
 """
@@ -60,6 +73,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
 import requests
@@ -69,6 +83,7 @@ from exporter.services.run_state import utc_now_iso
 __all__ = [
     "CONTENT_EXPORT_PATH",
     "CONTENT_EXPORT_STATUS_PATH",
+    "TICK_RETRY_SECONDS",
     "CkbCallError",
     "CkbScheduleClient",
     "ExportSchedule",
@@ -97,6 +112,12 @@ _NO_DECISION = "no_decision"
 # How long to wait before asking CKB again while the state is unknown.
 RESOLVE_RETRY_SECONDS = 60.0
 
+# How long after a failed tick to try again; doubled at each further failure,
+# never past the interval. 30 s clears a Kubernetes pod's readiness probe
+# (first check at 5 s, then every 10 s) with room to spare, so the first
+# export after a restart starts within a minute.
+TICK_RETRY_SECONDS = 30.0
+
 # How often a settled timer asks CKB for the toggle again.
 DEFAULT_POLL_SECONDS = 300.0
 
@@ -113,7 +134,9 @@ _RUUTER_STATUS_HINTS = {
     300: " (no such flow: are the pipeline flows deployed in ruuter-internal?)",
     500: (
         " (pipeline flows not deployed, or a step failed, e.g. resql-users "
-        "unreachable; see ruuter-internal's log)"
+        "unreachable, or content-external not yet reachable through its own "
+        "Service, as in a pod's first seconds on Kubernetes; see "
+        "ruuter-internal's log)"
     ),
 }
 
@@ -190,6 +213,17 @@ class ScheduleStatus:
     # or `unreachable`. While `unknown` it says why the state is not settled.
     last_poll_at: str | None = None
     last_poll_result: str | None = None
+    # Ticks in a row CKB did not answer; 0 once one is answered. While above
+    # 0 the next tick is a retry, due at next_tick_at.
+    consecutive_tick_failures: int = 0
+    # When the next tick is due; null unless active.
+    next_tick_at: str | None = None
+
+
+def _utc_iso_in(seconds: float) -> str:
+    """utc_now_iso()'s format, `seconds` from now."""
+    when = datetime.now(UTC) + timedelta(seconds=max(0.0, seconds))
+    return when.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 class ExportSchedule:
@@ -203,16 +237,18 @@ class ExportSchedule:
         interval_seconds: float,
         poll_seconds: float = DEFAULT_POLL_SECONDS,
         retry_seconds: float = RESOLVE_RETRY_SECONDS,
+        tick_retry_seconds: float = TICK_RETRY_SECONDS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        if interval_seconds <= 0 or poll_seconds <= 0 or retry_seconds <= 0:
+        if min(interval_seconds, poll_seconds, retry_seconds, tick_retry_seconds) <= 0:
             raise ValueError(
-                "the interval, the poll and the retry delay must be positive"
+                "the interval, the poll and the retry delays must be positive"
             )
         self._client = client
         self._interval = interval_seconds
         self._poll_interval = poll_seconds
         self._retry = retry_seconds
+        self._tick_retry = tick_retry_seconds
         self._clock = clock
         self._lock = threading.Lock()
         self._wake = threading.Event()
@@ -233,6 +269,9 @@ class ExportSchedule:
         self._last_tick_result: str | None = None
         self._last_poll_at: str | None = None
         self._last_poll_result: str | None = None
+        # Ticks in a row CKB did not answer; reset by an answer or a state
+        # change. Sets how long the next retry waits.
+        self._tick_failures = 0
         # The (reason, domain) last warned about as an unusable domain; None
         # once a read finds the domain usable.
         self._domain_warning: tuple[str, str] | None = None
@@ -253,6 +292,11 @@ class ExportSchedule:
 
     def status(self) -> ScheduleStatus:
         with self._lock:
+            next_tick_at = (
+                _utc_iso_in(self._next_tick - self._clock())
+                if self._state == "active" and self._next_tick is not None
+                else None
+            )
             return ScheduleStatus(
                 state=self._state,
                 interval_seconds=self._interval,
@@ -263,6 +307,8 @@ class ExportSchedule:
                 last_tick_result=self._last_tick_result,
                 last_poll_at=self._last_poll_at,
                 last_poll_result=self._last_poll_result,
+                consecutive_tick_failures=self._tick_failures,
+                next_tick_at=next_tick_at,
             )
 
     def _set_state(
@@ -282,6 +328,8 @@ class ExportSchedule:
                 now = self._clock()
                 self._next_tick = now if state == "active" else None
                 self._next_poll = now + self._poll_interval
+                # A fresh state starts a fresh retry sequence.
+                self._tick_failures = 0
                 self._changed_at = utc_now_iso()
                 self._change_reason = reason
         # Logged outside the lock; every decision above was made inside it.
@@ -317,8 +365,10 @@ class ExportSchedule:
             with self._lock:
                 if self._state != "active":
                     return 0.0  # stopped meanwhile; the next pass sees it
+                # A full interval unless the tick fails, which brings it in.
                 self._next_tick = now + self._interval
-            self._tick()
+                generation = self._generation
+            self._tick(now, generation)
             return 0.0
         if poll_due is not None and now >= poll_due:
             with self._lock:
@@ -437,31 +487,71 @@ class ExportSchedule:
                 if_generation=generation,
             )
 
-    def _tick(self) -> None:
+    def _tick(self, started_at: float, generation: int) -> None:
+        """One call to CKB's pipeline/content-export. `started_at` is when
+        the tick was due and `generation` the state it was fired in: a retry
+        is scheduled only if no /schedule call changed the state meanwhile."""
         try:
             answer = self._client.content_export()
         except CkbCallError as exc:
-            self._record_tick("unreachable")
-            logger.warning(
-                "content-external schedule tick: CKB did not answer (%s); next "
-                "tick in %ss",
-                exc,
-                self._interval,
-            )
+            self._tick_failed(exc, started_at, generation)
             return
         status = str(answer.get("status"))
         reason = answer.get("reason")
         result = str(reason) if status == "skipped" else status
-        self._record_tick(result)
-        logger.info("content-external schedule tick: %s", result)
+        with self._lock:
+            self._last_tick_at = utc_now_iso()
+            self._last_tick_result = result
+            failures, self._tick_failures = self._tick_failures, 0
+        if failures:
+            logger.info(
+                "content-external schedule tick: %s after %d failed attempt%s",
+                result,
+                failures,
+                "" if failures == 1 else "s",
+            )
+        else:
+            logger.info("content-external schedule tick: %s", result)
         if status == "skipped" and reason == _LLM_MODULE_ACTIVE:
             # The toggle went ON since the last poll: stop now.
             self._set_state("inactive", f"tick:{_LLM_MODULE_ACTIVE}")
 
-    def _record_tick(self, result: str) -> None:
+    def _tick_failed(
+        self, exc: CkbCallError, started_at: float, generation: int
+    ) -> None:
+        """Bring the next tick in: TICK_RETRY_SECONDS after the first failure,
+        doubling after each further one, never later than the interval."""
+        failures, delay = 0, 0.0
         with self._lock:
             self._last_tick_at = utc_now_iso()
-            self._last_tick_result = result
+            self._last_tick_result = "unreachable"
+            # A stop, or a stop and start, while CKB was being asked is newer
+            # than this failure: it keeps the schedule and the count it set.
+            current = self._state == "active" and self._generation == generation
+            if current:
+                self._tick_failures += 1
+                failures = self._tick_failures
+                # The exponent is capped so weeks of failures cannot overflow
+                # the float; 2**20 retry delays outgrow any interval anyway.
+                backoff = self._tick_retry * 2 ** min(failures - 1, 20)
+                delay = min(backoff, self._interval)
+                self._next_tick = started_at + delay
+        # The error is already redacted: the flow's path and an HTTP status or
+        # exception type, never the URL or a body.
+        if not current:
+            logger.warning(
+                "content-external schedule tick failed: CKB did not answer (%s); "
+                "not retried, the schedule changed meanwhile",
+                exc,
+            )
+            return
+        logger.warning(
+            "content-external schedule tick failed (attempt %d): CKB did not "
+            "answer (%s); retrying in %ss",
+            failures,
+            exc,
+            delay,
+        )
 
     # --- the thread ----------------------------------------------------------
 

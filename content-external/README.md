@@ -654,7 +654,7 @@ The timer has three states, shown in `/health` as `export_schedule.state`:
 | State | When | What fires |
 |---|---|---|
 | `unknown` | From startup until CKB answers `pipeline/content-export-status` | Nothing. Asked again every 60 s while CKB cannot answer |
-| `active` | The toggle is OFF | One export at once, then one every `EXPORT_SCHEDULE_INTERVAL_SECONDS` (default 3600), measured from that first one. The toggle is still polled |
+| `active` | The toggle is OFF | One export at once, then one every `EXPORT_SCHEDULE_INTERVAL_SECONDS` (default 3600), measured from the last tick CKB answered. A tick CKB does not answer is retried after 30 s, backing off ([below](#a-failed-tick-is-retried)). The toggle is still polled |
 | `inactive` | The toggle is ON, or the gate skipped for a settled reason (no domain configured, unknown domain) | No export. Only the toggle poll runs |
 
 What moves it:
@@ -693,6 +693,32 @@ whether an export runs; the timer only decides when CKB is asked. A tick's
 result is in `/health` as `export_schedule.last_tick_result`: `started` or
 `busy`, the gate's skip reason, or `unreachable`. An export already running
 when the toggle is switched ON is not cancelled.
+
+#### A failed tick is retried
+
+A tick CKB does not answer with a 200 (`last_tick_result` `unreachable`) is
+tried again 30 s later, then after 60 s, 120 s and so on, never more than
+`EXPORT_SCHEDULE_INTERVAL_SECONDS` apart. The first tick CKB answers resets
+this, and the interval is measured from it. Each failed attempt logs a
+WARNING with its attempt number, the flow's path and HTTP status, and the
+delay before the next; the tick that recovers logs `started after N failed
+attempts`. `/health` shows `export_schedule.consecutive_tick_failures` and
+`next_tick_at`.
+
+This exists for Kubernetes. The timer's first tick fires about a second after
+the pod starts, and the flow's POST back to `/export_agency_async` goes through
+this service's own Service, which routes nothing until the readiness probe
+passes. Ruuter cannot catch that connection failure inside the flow (an
+`error:` step only catches a status code), so the flow answers 500. Without the
+retry the first export would wait a full interval; with it, the export starts
+within about 30 s of the pod starting. Changing the probes would not help: the
+first tick still comes before the pod is ready.
+
+Retrying is safe. Every attempt meets the gate again, so a retry cannot export
+while the toggle is ON. If a "failed" tick did start an export, the retry
+answers `busy`. Answers CKB did give (`started`, `busy`, a gate skip) are
+never retried, and a `/schedule` call made while a tick was in flight is
+never undone by that tick's retry.
 
 `POST /schedule/start` cannot cause an export while the toggle is ON: its
 tick meets the gate, which skips and stops the timer again, and the next poll
@@ -734,7 +760,7 @@ keeps doing what it was doing and asks again:
 |---|---|
 | CKB's ruuter-internal or the chatbot database, at this service's startup | The timer stays `unknown` and asks again every minute |
 | Either, at a poll | `last_poll_result: unreachable` or `toggle_unreadable`; the state is kept and the next poll is the retry |
-| CKB's ruuter-internal, at a tick | `last_tick_result: unreachable`; the timer keeps its schedule, so the next tick is the retry |
+| CKB's ruuter-internal, at a tick | `last_tick_result: unreachable`; the tick is retried after 30 s, backing off to the interval ([A failed tick is retried](#a-failed-tick-is-retried)) |
 
 The drain and reconcile are still CronManager jobs, through their own script
 and Ruuter step, `pipeline/content-drain` and `pipeline/content-reconcile`, to
