@@ -54,8 +54,11 @@ flowchart LR
 - **Unchanged hours are cheap:** each run first compares the agency's latest
   `updated_at` and live document count with the last run. If nothing changed
   it stops with `unchanged` in about 2 s.
-- **What lands in Azure:** `content/agencies/<agency_id>/manifest.json`, plus
-  `documents/<document_id>/chunks/NNNNN.json` per document. Each chunk blob
+- **What lands in Azure:**
+  `content/agencies/<agency_id>/documents/<document_id>/chunks/NNNNN.json`
+  per document, and nothing else under `content/agencies/`. That folder is the
+  AI Search indexer's data source. The manifest sits outside it, at
+  `content/_control/manifests/<agency_id>/manifest.json`. Each chunk blob
   carries the document's whole record (`source_url`, `source.page_title`,
   `agency_id`, `chunk_count` and so on) beside its `text`. There is no
   separate `metadata.json`, because an AI Search blob indexer cannot join
@@ -682,14 +685,17 @@ environment: prefix each command with `docker compose exec content-external`
    ```
 
    Expect `outcome: success`, `first_run_probe: empty`, `new_count` up to 25
-   and `publish_failed_count: 0`. Then look in the container: a
-   `manifest.json`, and per document a `chunks/` folder and nothing else (no
-   `metadata.json`):
+   and `publish_failed_count: 0`. Then look in the container: under
+   `content/agencies/`, per document a `chunks/` folder and nothing else (no
+   `metadata.json`, no `manifest.json`), and the manifest under `_control/`:
 
    ```bash
    az storage blob list --account-name <account> --auth-mode login \
      --container-name ckb-content-external-staging \
      --prefix content/agencies/<agency_base_id>/ --query "[].name" -o tsv | head
+   az storage blob list --account-name <account> --auth-mode login \
+     --container-name ckb-content-external-staging \
+     --prefix content/_control/manifests/ --query "[].name" -o tsv
    ```
 
    A run refused before the export starts (a bad Vault secret, a missing

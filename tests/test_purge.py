@@ -101,7 +101,7 @@ def test_the_manifest_and_its_journal_mirrors_survive_a_purge(world: OpsWorld) -
     world.purge("purge-1")
 
     keys = set(world.manifest_client.objects)
-    assert f"manifests/agencies/{AGENCY}/manifest.json" in keys
+    assert f"manifests/_control/manifests/{AGENCY}/manifest.json" in keys
     assert "manifests/_control/deletions/pending-purge-1.jsonl" in keys
 
 

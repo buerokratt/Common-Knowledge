@@ -208,4 +208,22 @@ def test_commit_is_one_put_to_the_manifest_key() -> None:
     service, client = _service()
     service.commit(_build(service))
     puts = [call for call in client.calls if call[0] == "put"]
-    assert puts == [("put", "manifests/agencies/agency-1/manifest.json")]
+    assert puts == [("put", "manifests/_control/manifests/agency-1/manifest.json")]
+
+
+def test_a_legacy_manifest_is_not_a_first_run_even_under_fail() -> None:
+    """A manifest left at the pre-move key is migrated, not read as absent:
+    under `fail` that would be ManifestMissing, under `first_run` an F21
+    refusal against the populated destination."""
+    writer, client = _service()
+    manifest = _build(writer)
+    writer.commit(manifest)
+    store = ManifestStore(client, prefix="manifests")
+    new_key = store.key_for(AGENCY)
+    legacy_key = "manifests/agencies/agency-1/manifest.json"
+    client.objects[legacy_key] = client.objects.pop(new_key)
+
+    reader, _ = _service(client, on_missing="fail")
+    assert reader.load_previous(AGENCY) == manifest
+    assert new_key in client.objects
+    assert legacy_key not in client.objects

@@ -976,8 +976,11 @@ def test_a_failed_commit_leaves_the_journal_on_disk(
     assert world.manifest() == before
     journal = world.work_dir / JOURNAL_DIRNAME / "run-2.jsonl"
     assert journal.exists()
-    # Not mirrored: the mirror follows a commit that never happened.
-    assert not any("_control" in key for key in world.manifest_client.objects)
+    # Not mirrored: the mirror follows a commit that never happened. (The
+    # manifest also lives under _control/, so look for journals only.)
+    assert not any(
+        "_control/deletions/" in key for key in world.manifest_client.objects
+    )
 
 
 def test_a_sink_exception_mid_delete_commits_nothing_and_the_next_run_deletes(
@@ -1321,7 +1324,9 @@ def test_tail_deletes_are_journalled_before_the_sink_is_asked(world: World) -> N
 def test_a_run_with_no_deletions_mirrors_nothing(world: World) -> None:
     world.source.put(make_row("d1"), text(10))
     world.export()
-    assert not any("_control" in key for key in world.manifest_client.objects)
+    assert not any(
+        "_control/deletions/" in key for key in world.manifest_client.objects
+    )
 
 
 # --- sink-blindness --------------------------------------------------------

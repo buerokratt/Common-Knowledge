@@ -81,7 +81,22 @@ DEFAULT_CHUNK_PROFILE = "azure_native"
 # pure function while id -> ordinal is not — this is what lets the orphan
 # sweep list a prefix and drop every ordinal >= the current chunk_count
 # without needing a manifest.
-MANIFEST_BLOB_KEY_TEMPLATE = "{prefix}/agencies/{agency_id}/manifest.json"
+#
+# NOTHING BUT CHUNK BLOBS UNDER {prefix}/agencies/. The Azure AI Search
+# indexer's data source is that whole folder: the agency_id is not known
+# until the agency is created in the backoffice, so the data source cannot
+# name it. Anything else there is indexed as a junk search document, so the
+# manifest lives under {prefix}/_control/, beside the deletion journals.
+#
+# TEMPORARY. Once the Search resources are created together with the agency,
+# the data source can name {prefix}/agencies/{agency_id}/documents/ and the
+# manifest can move back. That revert restores the legacy template as
+# MANIFEST_BLOB_KEY_TEMPLATE and deletes LEGACY_MANIFEST_BLOB_KEY_TEMPLATE,
+# legacy_manifest_key() and ManifestStore's legacy fallback.
+MANIFEST_BLOB_KEY_TEMPLATE = "{prefix}/_control/manifests/{agency_id}/manifest.json"
+# Where every build before the move wrote the manifest. Read only by
+# ManifestStore's migration fallback, which moves it to the key above.
+LEGACY_MANIFEST_BLOB_KEY_TEMPLATE = "{prefix}/agencies/{agency_id}/manifest.json"
 DOCUMENT_CHUNK_BLOB_KEY_TEMPLATE = (
     "{prefix}/agencies/{agency_id}/documents/{document_id}/chunks/{ordinal:05d}.json"
 )

@@ -27,6 +27,7 @@ from exporter.core.constants import (
 from exporter.core.ids import (
     chunker_fingerprint,
     document_chunk_key,
+    legacy_manifest_key,
     make_chunk_id,
     manifest_key,
     pending_deletions_key,
@@ -168,7 +169,10 @@ def test_version_bump_changes_the_fingerprint(
 
 
 def test_key_builders_fill_the_templates() -> None:
-    assert manifest_key("content", "a1") == "content/agencies/a1/manifest.json"
+    assert (
+        manifest_key("content", "a1") == "content/_control/manifests/a1/manifest.json"
+    )
+    assert legacy_manifest_key("content", "a1") == "content/agencies/a1/manifest.json"
     assert (
         document_chunk_key("content", "a1", "d1", 7)
         == "content/agencies/a1/documents/d1/chunks/00007.json"
@@ -201,18 +205,39 @@ def test_a_document_has_no_metadata_blob_template() -> None:
 
 
 def test_a_multi_segment_prefix_is_accepted() -> None:
-    assert manifest_key("ckb/content", "a1") == "ckb/content/agencies/a1/manifest.json"
+    assert (
+        manifest_key("ckb/content", "a1")
+        == "ckb/content/_control/manifests/a1/manifest.json"
+    )
+
+
+def test_only_chunk_keys_are_under_agencies() -> None:
+    """`{prefix}/agencies/` is the Azure AI Search data source: anything else
+    there is indexed as a junk search document. The legacy manifest key is
+    the one exception, read only to migrate it out."""
+    agencies = "content/agencies/"
+    assert document_chunk_key("content", "a1", "d1", 0).startswith(agencies)
+    assert not manifest_key("content", "a1").startswith(agencies)
+    assert not pending_deletions_key("content", "r1").startswith(agencies)
+    assert legacy_manifest_key("content", "a1").startswith(agencies)
 
 
 @pytest.mark.parametrize(
     "builder",
     [
         lambda v: manifest_key("p", v),
+        lambda v: legacy_manifest_key("p", v),
         lambda v: document_chunk_key("p", "a", v, 0),
         lambda v: document_chunk_key("p", v, "d", 0),
         lambda v: pending_deletions_key("p", v),
     ],
-    ids=["manifest-agency", "chunk-document", "chunk-agency", "deletions-run"],
+    ids=[
+        "manifest-agency",
+        "legacy-manifest-agency",
+        "chunk-document",
+        "chunk-agency",
+        "deletions-run",
+    ],
 )
 @pytest.mark.parametrize("bad", ["", ".", "..", "../x", "a/b"])
 def test_key_builders_refuse_a_bad_id_segment(
@@ -228,6 +253,8 @@ def test_key_builders_refuse_a_bad_id_segment(
 def test_key_builders_refuse_a_bad_prefix(bad: str) -> None:
     with pytest.raises(ValueError):
         manifest_key(bad, "a1")
+    with pytest.raises(ValueError):
+        legacy_manifest_key(bad, "a1")
 
 
 @pytest.mark.parametrize("bad", [-1, MAX_CHUNK_ORDINAL + 1, True, 1.0])

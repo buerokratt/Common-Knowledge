@@ -29,8 +29,9 @@ block documents `MANIFEST_STORE_PREFIX=content-manifests`, which reads like a
 default that always applies. If resolution merged field-by-field, an
 object-store deployment that set nothing would write its manifest under
 `content-manifests/...` instead of under CONTENT_EXTERNAL_PREFIX — and
-verification 20 requires that such a deployment write to the pre-change key
-*byte-identically*, gaining no configuration at all. So `content-manifests` is
+verification 20 requires that such a deployment keep its manifest beside its
+own content (`{CONTENT_EXTERNAL_PREFIX}/_control/manifests/...`, written
+byte-identically), gaining no configuration at all. So `content-manifests` is
 the recommended value for an llm_module deployment (which must set the backend
 explicitly anyway), never a default that silently relocates an object-store
 deployment's manifest.

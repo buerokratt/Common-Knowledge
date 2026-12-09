@@ -24,6 +24,7 @@ from exporter.core.constants import (
     DOCUMENT_CHUNK_BLOB_KEY_TEMPLATE,
     ID_NAMESPACE,
     ID_VERSION,
+    LEGACY_MANIFEST_BLOB_KEY_TEMPLATE,
     MANIFEST_BLOB_KEY_TEMPLATE,
     MAX_CHUNK_ORDINAL,
     NORMALISER_VERSION,
@@ -166,6 +167,16 @@ def _ordinal(ordinal: int) -> int:
 def manifest_key(prefix: str, agency_id: str) -> str:
     """The one manifest.json for this (prefix, agency)."""
     return MANIFEST_BLOB_KEY_TEMPLATE.format(
+        prefix=validate_prefix(prefix), agency_id=_segment("agency_id", agency_id)
+    )
+
+
+def legacy_manifest_key(prefix: str, agency_id: str) -> str:
+    """Where builds before the manifest moved out of agencies/ wrote it.
+
+    TEMPORARY: read only by ManifestStore's migration fallback, and removed
+    with it (see LEGACY_MANIFEST_BLOB_KEY_TEMPLATE)."""
+    return LEGACY_MANIFEST_BLOB_KEY_TEMPLATE.format(
         prefix=validate_prefix(prefix), agency_id=_segment("agency_id", agency_id)
     )
 

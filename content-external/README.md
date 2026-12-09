@@ -1098,8 +1098,12 @@ What the object-store sink does and doesn't touch:
 - **It parses listings and never counts them.** A pseudo-directory entry
   from a gateway is ignored.
 - **`delete_agency` removes `documents/` only.** When the manifest store is
-  inherited, `manifest.json` and `_control/` share this prefix. They belong
-  to the manifest store and survive a purge.
+  inherited, `_control/` (the manifest and the journal mirrors) shares this
+  prefix. It belongs to the manifest store and survives a purge.
+- **Only chunk blobs live under `{prefix}/agencies/`.** That folder is the
+  Azure AI Search data source, so the manifest is kept at
+  `{prefix}/_control/manifests/{agency_id}/manifest.json`, not beside the
+  chunks. This is temporary; see RUNBOOK "Manifest location (temporary)".
 - **`sweep_stale` is not supported.** On a listable store, orphans are swept
   by the ordinal tail rule; the `synced_at` sweep is for the llm-module sink.
 

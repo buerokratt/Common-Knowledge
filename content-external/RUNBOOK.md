@@ -1001,6 +1001,84 @@ From then on, a metadata-only change (a new page title) rewrites every chunk
 of that document. The run report counts each one in
 `metadata_full_repush_count`.
 
+## Manifest location (temporary)
+
+**Why.** The Azure AI Search indexer's data source is one folder of the
+container, `<CONTENT_EXTERNAL_PREFIX>/agencies/` (for example
+`content/agencies/`). It can't name the agency, because the agency_id doesn't
+exist until the agency is created in the backoffice. Anything in that folder
+that isn't a chunk blob gets indexed as a junk search document. So the
+manifest moved:
+
+| | Key |
+|---|---|
+| Before | `<prefix>/agencies/<agency_id>/manifest.json` |
+| Now | `<prefix>/_control/manifests/<agency_id>/manifest.json` |
+
+Only `documents/<id>/chunks/NNNNN.json` blobs remain under `agencies/`. The
+deletion journal mirrors were already under `_control/deletions/`. With an
+explicit `MANIFEST_STORE_BACKEND`, the same layout applies under
+`MANIFEST_STORE_PREFIX`.
+
+This is **temporary**. Once the Search resources are created together with
+the agency, the data source can name the agency's folder and the manifest
+moves back. That revert also deletes the migration fallback described below.
+
+**What happens on deploy (no ops step).** The first run for each agency
+finds no manifest at the new key. It then reads the old key, checks that
+manifest exactly as a normal load would, writes the same bytes to the new
+key, and deletes the old blob. Every run loads the manifest, `unchanged`
+runs included, so this happens on the very first tick. Logs:
+
+```
+manifest migrated from content/agencies/<id>/manifest.json to content/_control/manifests/<id>/manifest.json
+legacy manifest content/agencies/<id>/manifest.json deleted
+```
+
+- **An old manifest that can't be read** (corrupt, or for another agency)
+  fails the run as before and is left where it is. The move never turns a bad
+  manifest into a first run.
+- **If writing the new key fails,** the run fails and nothing moves. The next
+  tick retries.
+- **If deleting the old blob fails,** the run carries on (WARNING `legacy
+  manifest ... was not deleted`). The new key always wins, and every later
+  commit retries the delete. If the manifest store can't delete at all, the
+  WARNING says `cannot delete`: delete the old blob by hand.
+
+**After the first run, check:**
+
+```bash
+az storage blob list --account-name <account> --auth-mode login \
+  --container-name <container> --prefix content/agencies/ \
+  --query "[?!ends_with(name, '.json') || !contains(name, '/chunks/')].name" -o tsv
+```
+
+The query prints names under `agencies/` that aren't chunk blobs, so expect
+no output. `content/_control/manifests/<id>/manifest.json` should exist.
+
+**Azure AI Search.**
+
+- The data source's folder (`container.query`) must be
+  `<prefix>/agencies/`, never the container root or `<prefix>/`. The root or
+  `<prefix>/` would index `_control/`.
+- A `manifest.json` that was indexed before the move **stays in the index**
+  after its blob is deleted, unless the data source has a deletion-detection
+  policy (native blob soft delete). Delete that search document by hand, or
+  reset the indexer and run it again.
+
+**Rolling back to an older build.** An older build reads only the old key.
+It would find no manifest there and refuse the run (F21: first run against a
+populated destination). Before rolling back, copy the manifest back for each
+agency:
+
+```bash
+az storage blob copy start --account-name <account> --auth-mode login \
+  --destination-container <container> \
+  --destination-blob content/agencies/<id>/manifest.json \
+  --source-container <container> \
+  --source-blob content/_control/manifests/<id>/manifest.json
+```
+
 ## llm-module cutover (L19–L25)
 
 The full plan, with commands and sign-off records, is

@@ -230,9 +230,11 @@ _ALLOWED_DESTINATION_WORDS = frozenset(
         # B1/B6: the blob key layout is pure string formatting kept beside
         # the chunk ids it is built from; it names no store client.
         ("constants", "MANIFEST_BLOB_KEY_TEMPLATE"),
+        ("constants", "LEGACY_MANIFEST_BLOB_KEY_TEMPLATE"),
         ("constants", "DOCUMENT_CHUNK_BLOB_KEY_TEMPLATE"),
         ("constants", "PENDING_DELETIONS_BLOB_KEY_TEMPLATE"),
         ("ids", "MANIFEST_BLOB_KEY_TEMPLATE"),
+        ("ids", "LEGACY_MANIFEST_BLOB_KEY_TEMPLATE"),
         ("ids", "DOCUMENT_CHUNK_BLOB_KEY_TEMPLATE"),
         ("ids", "PENDING_DELETIONS_BLOB_KEY_TEMPLATE"),
         # C2: a citation must be an http(s) URL. These are URL schemes of

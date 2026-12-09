@@ -57,10 +57,15 @@ object store look like a destination for documents:
 - TAIL DELETES BY COORDINATE (C16). `delete_chunks` receives (document_id,
   ordinals) and renders keys here; the diff never sees a key.
 
-WHAT IT NEVER TOUCHES. `manifest.json` and `_control/` belong to the manifest
-store (D16). When that store is inherited (D17) they share this prefix, so
-`delete_agency` is scoped to `documents/` and cannot remove the manifest that
-records the purge.
+WHAT IT NEVER TOUCHES. `_control/` (the manifest at
+`_control/manifests/{agency_id}/manifest.json`, and the deletion journals)
+belongs to the manifest store (D16). When that store is inherited (D17) they
+share this prefix, so `delete_agency` is scoped to `documents/` and cannot
+remove the manifest that records the purge. The manifest is kept out of
+`agencies/` because that folder is the Azure AI Search data source and must
+hold chunk blobs only; a legacy `agencies/{agency_id}/manifest.json` from
+before the move sits outside `documents/` too, and is the manifest store's to
+migrate.
 
 `sweep_stale` is not supported. A listable sink sweeps orphans by the ordinal
 tail rule — list a document's chunks, drop ordinals >= chunk_count (J5) — which
