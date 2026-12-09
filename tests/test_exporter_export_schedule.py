@@ -532,14 +532,17 @@ def test_settled_tick_results_wait_a_full_interval(answer: Answer, result: str) 
 
 # --- a failed tick is retried ----------------------------------------------
 
-K8S_STARTUP_500 = CkbCallError("/pipeline/content-export: HTTP 500")
+# What the chart's Ruuter image (v2.2.1) answered in minikube when the flow's
+# exportAgency step could not reach this not-yet-ready pod.
+STARTUP_FAILURE = CkbCallError("/pipeline/content-export: HTTP 300")
 
 
 def test_a_first_tick_that_fails_is_retried_within_a_minute() -> None:
     """The bug: on Kubernetes the first tick fires before this pod is ready,
-    so CKB's POST back through the Service fails and the flow answers 500.
+    so CKB's POST back through the Service fails and so does the flow (HTTP
+    300 from the chart's Ruuter image, 500 from a local build).
     The export must not wait an hour for that."""
-    ckb, clock = FakeCkb(sync_answer=TOGGLE_OFF, export_answer=K8S_STARTUP_500), Clock()
+    ckb, clock = FakeCkb(sync_answer=TOGGLE_OFF, export_answer=STARTUP_FAILURE), Clock()
     schedule = make(ckb, clock)
 
     settle(schedule)
@@ -566,7 +569,7 @@ def test_a_first_tick_that_fails_is_retried_within_a_minute() -> None:
 
 
 def test_failed_ticks_back_off_up_to_the_interval() -> None:
-    ckb, clock = FakeCkb(sync_answer=TOGGLE_OFF, export_answer=K8S_STARTUP_500), Clock()
+    ckb, clock = FakeCkb(sync_answer=TOGGLE_OFF, export_answer=STARTUP_FAILURE), Clock()
     schedule = make(ckb, clock)
     start = clock.now
 
@@ -593,7 +596,7 @@ def test_each_failed_tick_logs_a_warning_and_recovery_is_logged(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level("INFO", logger=_SCHEDULE_LOGGER)
-    ckb, clock = FakeCkb(sync_answer=TOGGLE_OFF, export_answer=K8S_STARTUP_500), Clock()
+    ckb, clock = FakeCkb(sync_answer=TOGGLE_OFF, export_answer=STARTUP_FAILURE), Clock()
     schedule = make(ckb, clock)
     settle(schedule)
     run_for(schedule, clock, TICK_RETRY)
@@ -601,7 +604,7 @@ def test_each_failed_tick_logs_a_warning_and_recovery_is_logged(
     warnings = [w for w in _warnings(caplog) if "tick failed" in w]
     assert len(warnings) == 2
     assert "(attempt 1)" in warnings[0]
-    assert "HTTP 500" in warnings[0]
+    assert "HTTP 300" in warnings[0]
     assert "retrying in 30.0s" in warnings[0]
     assert "(attempt 2)" in warnings[1]
     assert "retrying in 60.0s" in warnings[1]
@@ -639,7 +642,7 @@ def test_a_failed_tick_never_undoes_a_stop_made_while_it_was_asked() -> None:
         schedule.deactivate("ckb_sync")
 
     ckb = _StoppedDuringExport(
-        meanwhile=stop, sync_answer=TOGGLE_ON, export_answer=K8S_STARTUP_500
+        meanwhile=stop, sync_answer=TOGGLE_ON, export_answer=STARTUP_FAILURE
     )
     schedule = make(ckb, clock)
     schedule.activate("ckb_sync")
@@ -654,7 +657,7 @@ def test_a_failed_tick_never_undoes_a_stop_made_while_it_was_asked() -> None:
 
 
 def test_a_reactivation_starts_a_fresh_retry_sequence() -> None:
-    ckb, clock = FakeCkb(sync_answer=TOGGLE_OFF, export_answer=K8S_STARTUP_500), Clock()
+    ckb, clock = FakeCkb(sync_answer=TOGGLE_OFF, export_answer=STARTUP_FAILURE), Clock()
     schedule = make(ckb, clock)
     settle(schedule)
     run_for(schedule, clock, TICK_RETRY)
@@ -753,16 +756,23 @@ def test_the_client_raises_ckb_call_error(
 
 
 @pytest.mark.parametrize(
-    ("status", "hint"),
-    [(300, "flows deployed"), (500, "flows not deployed"), (204, "")],
+    ("status", "hints"),
+    [
+        (300, ("a step of the flow failed", "flows are not deployed")),
+        (500, ("a step of the flow failed", "flows are not deployed")),
+        (204, ()),
+    ],
 )
 def test_the_client_names_the_status_and_its_likely_cause(
-    monkeypatch: pytest.MonkeyPatch, status: int, hint: str
+    monkeypatch: pytest.MonkeyPatch, status: int, hints: tuple[str, ...]
 ) -> None:
-    """A path with no flow behind it is 300 (published Ruuter image) or 500
-    (a local build), both with an empty body; raise_for_status would let the
-    300 through. The warning names the status and where to look, never a
-    JSON decode error, and never the URL."""
+    """Ruuter answers a flow that is not deployed and a flow whose step
+    failed with the same status: 300 from the published image the chart
+    runs (seen in minikube for content-external not yet reachable at a pod's
+    start, and for resql-ckb down), 500 from a local build. raise_for_status
+    would let the 300 through. The warning names the status and every
+    likely cause, never "no such flow" alone, never a JSON decode error, and
+    never the URL."""
     monkeypatch.setattr(
         "exporter.services.export_schedule.requests.get",
         lambda url, timeout: _Response(None, status=status),
@@ -771,7 +781,9 @@ def test_the_client_names_the_status_and_its_likely_cause(
         RuuterScheduleClient("http://ruuter-internal:8089").content_export_status()
     message = str(excinfo.value)
     assert message.startswith(f"/pipeline/content-export-status: HTTP {status}")
-    assert hint in message
+    for hint in hints:
+        assert hint in message
+    assert "no such flow" not in message
     assert "JSONDecodeError" not in message
     assert "ruuter-internal:8089" not in message
 

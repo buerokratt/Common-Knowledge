@@ -117,34 +117,44 @@ def test_errors_never_carry_the_url(
     assert "ruuter-internal.test" not in message
 
 
-@pytest.mark.parametrize(
-    ("status", "hint"),
-    [(500, "flows not deployed"), (300, "flows deployed")],
-)
+@pytest.mark.parametrize("status", [500, 300])
 def test_a_ruuter_500_or_300_names_its_likely_causes(
-    monkeypatch: pytest.MonkeyPatch, status: int, hint: str
+    monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
     """The status alone does not say whether Resql is down, a page outgrew
     the flow's limit, or the flow was never deployed (a Kubernetes rollout
-    ahead of the upstream DSL merge). The message says where to look."""
+    ahead of the upstream DSL merge): the chart's Ruuter answers all of them
+    300, a local build 500. The message names every cause and where to look."""
     _stub(monkeypatch, *([_response(status, b"")] * INSTANT.max_attempts))
-    with pytest.raises(CkbReadError, match=f"HTTP {status}: .*{hint}"):
-        _read()
-
-
-def test_ruuters_no_such_flow_300_fails_at_once_and_says_so(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Ruuter answers a path with no flow behind it 300 with an empty body
-    (seen against ruuter v2.2.1), which raise_for_status lets through. It
-    must fail as "not deployed", on the first attempt, rather than as a
-    body that is not JSON."""
-    calls = _stub(monkeypatch, _response(300, b""))
     with pytest.raises(CkbReadError) as excinfo:
         _read()
-    assert "HTTP 300" in str(excinfo.value)
-    assert "flows deployed" in str(excinfo.value)
-    assert "non-JSON" not in str(excinfo.value)
+    message = str(excinfo.value)
+    assert f"HTTP {status}: " in message
+    assert "Resql down" in message
+    assert "flows not deployed" in message
+    assert "ruuter-internal's log" in message
+
+
+@pytest.mark.parametrize(
+    "body", [b"", b'{"response":null}'], ids=["missing-flow", "aborted-flow"]
+)
+def test_ruuters_300_fails_at_once_and_names_both_causes(
+    monkeypatch: pytest.MonkeyPatch, body: bytes
+) -> None:
+    """ruuter v2.2.1 answers 300 both for a path with no flow behind it
+    (empty body) and for a flow whose Resql step failed ({"response":null},
+    seen with resql-ckb down), and raise_for_status lets a 300 through. It
+    must fail on the first attempt, naming both causes rather than only
+    "not deployed", and never as a body that is not JSON."""
+    calls = _stub(monkeypatch, _response(300, body))
+    with pytest.raises(CkbReadError) as excinfo:
+        _read()
+    message = str(excinfo.value)
+    assert "HTTP 300" in message
+    assert "Resql down" in message
+    assert "flows not deployed" in message
+    assert "no such flow" not in message
+    assert "non-JSON" not in message
     assert len(calls) == 1
 
 
@@ -200,7 +210,8 @@ def _http_error(status: int) -> requests.HTTPError:
         (requests.ReadTimeout("slow"), False),
         (_http_error(400), False),
         (_http_error(404), False),
-        # Ruuter's "no such flow": retrying cannot deploy it.
+        # The published Ruuter's 300: no such flow (retrying cannot deploy
+        # it) or an aborted flow (as the 500 above).
         (_http_error(300), False),
     ],
     ids=[

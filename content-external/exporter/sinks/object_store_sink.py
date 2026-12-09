@@ -27,6 +27,14 @@ object store look like a destination for documents:
   `metadata.json` from the earlier layout is a stray: never counted, and
   removed with its document.
 
+- THE EARLIER LAYOUT MIGRATES ITSELF. A destination exported before chunks
+  carried the record still holds record-less chunks and one `metadata.json`
+  per document, and an unchanged document is never re-sent.
+  `legacy_record_documents` lists the documents with a `metadata.json`; the
+  coordinator republishes each (so its chunks carry the record) and then
+  calls `remove_legacy_records`, which can only ever name `metadata.json`
+  keys (services/publish_service.py, "THE EARLIER OBJECT-STORE LAYOUT").
+
 - PUBLISH ORDER (F3). Chunks in ordinal order, so chunk 00000 — with the
   newest record — is written first. Every chunk carries its record, so no
   chunk is ever readable without it. A write that fails part-way can leave
@@ -107,6 +115,12 @@ __all__ = [
 # key that parsed as an ordinal would be "deleted" through a rebuilt ASCII key
 # that does not exist.
 _DOCUMENT_KEY = re.compile(r"(?P<document_id>[^/]+)/chunks/(?P<ordinal>[0-9]{5})\.json")
+
+# The record object the earlier layout wrote beside each document's chunks,
+# which then carried no record. Never written now; found and removed by the
+# coordinator's migration (legacy_record_documents / remove_legacy_records).
+_LEGACY_RECORD_NAME = "metadata.json"
+_LEGACY_RECORD_KEY = re.compile(r"(?P<document_id>[^/]+)/metadata\.json")
 
 # The chunk that stands in for the document's record (module docstring).
 ANCHOR_ORDINAL = 0
@@ -507,6 +521,37 @@ class ObjectStoreSink(ContentSink):
         if isinstance(count, bool) or not isinstance(count, int) or count < 0:
             return None
         return count
+
+    def _legacy_record_documents(self) -> frozenset[str]:
+        """One listing of `documents/`: every document with a
+        `metadata.json` directly under it, the earlier layout's record object.
+        A store that cannot list cannot show one, and reports none: there is
+        no key to guess at, and nothing here writes one any more."""
+        if not self._store.capabilities.can_list:
+            return frozenset()
+        found: set[str] = set()
+        for obj in self._store.list_keys(self._documents_prefix):
+            match = _LEGACY_RECORD_KEY.fullmatch(obj.key[len(self._documents_prefix) :])
+            if obj.key.startswith(self._documents_prefix) and match is not None:
+                found.add(match["document_id"])
+        return frozenset(found)
+
+    def _remove_legacy_records(
+        self, document_ids: tuple[str, ...]
+    ) -> DeleteOutcome[str]:
+        """Each document's `metadata.json`, and never anything else: the key
+        is rendered here from the document id, so a chunk cannot be named."""
+        by_key = {
+            f"{self._document_prefix(document_id)}{_LEGACY_RECORD_NAME}": document_id
+            for document_id in document_ids
+        }
+        outcome = self._store.delete_many(by_key)
+        return DeleteOutcome(
+            deleted=tuple(by_key[key] for key in outcome.deleted),
+            missing=tuple(by_key[key] for key in outcome.missing),
+            deferred=tuple(by_key[key] for key in outcome.deferred),
+            failed={by_key[key]: reason for key, reason in outcome.failed.items()},
+        )
 
     def _read_document(self, document_id: str) -> DocumentProbe | None:
         ordinals = tuple(self._chunk_ordinals(document_id))

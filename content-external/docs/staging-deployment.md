@@ -5,6 +5,9 @@ with the **object-store sink on Azure Blob**, for both Docker Compose and Helm.
 Operating detail lives in [RUNBOOK.md](../RUNBOOK.md) and design detail in
 [README.md](../README.md); this guide links to them rather than repeating them.
 
+Upgrading a staging that already runs an earlier build? See
+[Upgrading from an earlier build](#upgrading-from-an-earlier-build).
+
 ## Contents
 
 - [Overview](#overview)
@@ -19,6 +22,7 @@ Operating detail lives in [RUNBOOK.md](../RUNBOOK.md) and design detail in
 - [Step 6 — First run (bootstrap)](#step-6--first-run-bootstrap)
 - [Step 7 — Enable the schedule](#step-7--enable-the-schedule)
 - [Step 8 — Day-2 operation and troubleshooting](#step-8--day-2-operation-and-troubleshooting)
+- [Upgrading from an earlier build](#upgrading-from-an-earlier-build)
 - [Configuration reference](#configuration-reference)
 - [Appendix — the llm-module sink instead](#appendix--the-llm-module-sink-instead)
 - [Checklist](#checklist)
@@ -412,8 +416,31 @@ The address is `AZURE_SEARCH_ENDPOINT` in `constants.ini`,
 `https://{service_name}.search.windows.net`; leave it as it is on the public
 cloud. The pod needs egress to `*.search.windows.net`.
 
-**Check it:** the next run that changes something logs
-`indexer_trigger=triggered`.
+**Check it against the real indexer.** Mock tests and minikube cover this
+code, but no real search service has run it yet. The next run that changes
+something logs `indexer_trigger=triggered`, then
+`content-external indexer run_id=<id> indexer=<indexer> outcome=triggered`.
+Confirm that Azure started a run at that time, in the portal (Search service
+→ Indexers → the indexer → Execution history) or with:
+
+```bash
+curl -s -H "api-key: <admin key>" \
+  "https://<service_name>.search.windows.net/indexers/<indexer>/status?api-version=2024-07-01" \
+  | jq '.lastResult | {status, startTime, itemsProcessed, itemsFailed}'
+```
+
+`startTime` should match the run, and `status` should be `success` once it
+finishes. If it reports `failed` instead, read the `content-external indexer ...
+outcome=failed` line against the
+[RUNBOOK's causes](../RUNBOOK.md#azure-ai-search-indexer). A failure never
+fails the export.
+
+**A run that changes nothing does not trigger.** It reports
+`indexer_trigger=not_needed` and does not call Azure. The container is exactly
+as the indexer last saw it, so a run would index nothing, and an hourly call
+that does nothing only uses up the service's rate limit. A run that changed
+the container but failed before the call is remembered (`pending`). The next
+completed run then triggers, even if it changes nothing itself.
 
 ## Step 3 — Read access to CKB's own bucket
 
@@ -703,6 +730,9 @@ to Azure; the first sample run in Step 6 proves that.
      (`ghcr.io/buerokratt/ruuter:v2.2.1`) answers a path with no flow behind
      it; it never answers 404. A locally built Ruuter (Compose) answers 500
      instead.
+   - **300** (`{"response":null}`): the flow is deployed but a step failed,
+     usually Resql unreachable or timed out. The chart's image answers an
+     aborted flow 300 as well; the causes are those of **500** below.
    - **400** (`missing_param`): the flows and the image come from different
      releases, so the allowlist and the code no longer match.
    - **500:** Resql is unreachable or timed out, Ruuter did not load
@@ -917,7 +947,7 @@ export adds a `content-external error` line with the sanitised cause.
 | `failed`, `error_type: ConfigurationError` | The Vault secret still holds `REPLACE_ME`, has two credential forms, has a query string on `account_url`, Vault answered 403/404, or the agent token file is missing or expired. On Helm, a 403 with a valid token usually means `CKB_VAULT` names a different Vault from `vaultAgent.vaultAddr` | Fix the secret ([2.1](#21-write-the-secret)), the policy ([2.2](#22-policy)), the agent's login ([2.3](#23-agent-authentication)), or `CKB_VAULT` ([4B](#step-4b--helm-configure-and-deploy) item 3) |
 | `failed`, `error_type: StoreError` | Vault unreachable or 5xx (retryable), or Azure refused or the container does not exist. A Vault that is unreachable on every run usually means `CKB_VAULT` is still `http://vault:8200` | Retryable: nothing, the next tick retries. Otherwise check `CKB_VAULT`, the container name, the credential's role and the network path |
 | Central Vault ([2.4](#24-variant--the-shared-central-vault-helm)): `failed`, `ConfigurationError`, `Vault returned HTTP 403` or `404` | 403: central's policy does not cover the `<prefix>/…` path in `VAULT_SECRET_PATH`, or `CKB_VAULT` and `vaultAgent.vaultAddr` name different Vaults. 404: nothing written at that path yet | Run the check at the end of 2.4. Policy and secret are the platform team's to fix; the two addresses are yours |
-| `failed`, `Ruuter-internal read failed (HTTP 300: no such flow …)` (`agency count` or `CKB read /content-external/…`) | The `content-external/*` flows are not in ruuter-internal. The chart's Ruuter image answers a missing flow 300, never 404 (a locally built one answers 500, the next row) | Deploy the DSL from the same release as the image (blockers 1, 4 and 5), then restart ruuter-internal |
+| `failed`, `Ruuter-internal read failed (HTTP 300: …)` (`agency count` or `CKB read /content-external/…`) | The chart's Ruuter image answers 300 both for a missing flow (never 404) and for an aborted one, so the causes are those of the next row: the `content-external/*` flows not in ruuter-internal, or Resql unreachable or timed out (a locally built Ruuter answers 500) | Read ruuter-internal's log for the flow ([RUNBOOK](../RUNBOOK.md#a-run-fails-with-http-300-or-500-from-a-ckb-read)). `Received request for non existent DSL`: deploy the DSL from the same release as the image (blockers 1, 4 and 5), then restart ruuter-internal. A failed Resql step: as the next row |
 | `failed`, `Ruuter-internal read failed (HTTP 500: …)` | Ruuter aborted the flow: Resql unreachable or past the step's 25 s timeout, a page over the flow's 8 MB limit, the flow missing, or Ruuter without `constants.ini` (blocker 6). Never retried, because the query may still be running | Read ruuter-internal's log for the flow. For timeouts or the size limit, lower `EXPORT_PAGE_SIZE`; for a slow first page, check the export index (Step 5.4) |
 | `failed`, `Ruuter-internal read failed (HTTP 400)` | A param the code sends is not in the flow's allowlist: flows and image are from different releases | Deploy both from the same release |
 | `failed`, `Ruuter-internal read failed (HTTP 502)` | Resql answered every retry with an error | Check resql-ckb's log and its database connection (blocker 7 on Helm) |
@@ -952,6 +982,74 @@ export adds a `content-external error` line with the sanitised cause.
 - **Never** point the service at a different container while keeping the
   same settings and expect it to carry over: the manifest lives in the
   container, so a new container is a new first run.
+
+## Upgrading from an earlier build
+
+A container exported by an earlier build holds the manifest at
+`content/agencies/<agency>/manifest.json`. It also holds chunk blobs without
+the document's metadata, plus a `metadata.json` per document. The indexer
+indexed both as junk search documents. The current build fixes the container
+itself. None of it needs a purge or an operator step, but check each part.
+
+**Before deploying,** check that the indexer's data source points at
+`content/agencies/`, with deletion detection ([2.5](#25-optional--the-azure-ai-search-indexer-secret)).
+If the trigger is wanted, switch it on in the same deploy as the new image,
+or before it. The migrating run then runs the indexer itself.
+
+**1. The manifest moves.** The first run copies it to
+`content/_control/manifests/<agency>/manifest.json` and deletes the old key on
+commit:
+
+```
+manifest migrated from content/agencies/<agency>/manifest.json to content/_control/manifests/<agency>/manifest.json
+legacy manifest content/agencies/<agency>/manifest.json deleted
+```
+
+A `legacy manifest ... could not be deleted` WARNING is retried on every
+commit; it is never a failed run. **Do not roll back past this build**
+without first copying the manifest back to its old key: an older build looks
+only there.
+
+**2. The chunks get their metadata.** The same run finds every document with
+a `metadata.json`, republishes it in full even though nothing changed in CKB,
+then deletes the `metadata.json`
+([RUNBOOK](../RUNBOOK.md#migrating-an-object-store-destination-to-self-describing-chunks)).
+Expect, with N the number of published documents:
+
+```
+run <id>: N document(s) are in the earlier layout (a metadata.json beside chunks without the record); republishing them and removing the metadata.json
+run <id>: earlier layout: N metadata.json removed, 0 document(s) left for the next run
+```
+
+The report shows `legacy_layout_republished_count: N` and
+`legacy_records_removed_count: N`. The run takes about as long as the first
+full export. To run it at once rather than at the next tick, use the
+Step 6 command (`python -m exporter.run_sync --agency-id <agency_base_id> --output-json <path>`).
+
+The next run lists the container once more, finds nothing, and writes
+`/var/lib/content-external/_layout/<agency>.verified`. From then on a quiet tick
+never lists the container. If a run logs `document(s) left for the next run`
+or `could not list the destination for the earlier layout`, the run still
+succeeded and the next one retries.
+
+Check that no `metadata.json` is left (expect no output) and that a chunk
+carries `source_url`, `agency_id`, `chunk_count` and `source.page_title`:
+
+```bash
+az storage blob list --account-name <account> --auth-mode login \
+  --container-name ckb-content-external-staging \
+  --prefix content/agencies/<agency_base_id>/documents/ \
+  --query "[?ends_with(name,'metadata.json')].name" -o tsv
+```
+
+**3. The junk search documents leave the index.** With deletion detection,
+the next indexer run removes the documents built from the deleted
+`metadata.json` and `manifest.json` blobs. Without it, delete them by hand.
+If the index maps `metadata_storage_name`, find them with a search filtered on
+`metadata_storage_name eq 'metadata.json' or metadata_storage_name eq 'manifest.json'`.
+Then delete each by its key with `"@search.action": "delete"` on
+`/indexes/<index>/docs/index`. Otherwise, a `metadata.json` document is the
+one with no `text` and no `chunk_id`.
 
 ## Configuration reference
 
@@ -1077,4 +1175,5 @@ above:
 - [ ] Drain and reconcile enabled; destructive flags on after a dry cycle
 - [ ] First real delete confirmed in Azure (no unresolved deletes; drain `still_unresolved=0`)
 - [ ] Indexer trigger (optional, 2.5): indexer, data source on `<prefix>/agencies/` with deletion detection, and index exist; `content-external/azure_search` holds an admin key; a run logs `indexer_trigger=triggered` and the indexer's history shows the run
+- [ ] Upgrade from an earlier build only: manifest under `content/_control/manifests/` and the old key gone; `legacy_records_removed_count` equals `legacy_layout_republished_count` and no `metadata.json` left; the next run `unchanged` with the `_layout/<agency>.verified` marker; no `metadata.json`/`manifest.json` documents left in the index
 - [ ] Alerts agreed with ops

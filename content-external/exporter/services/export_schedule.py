@@ -60,7 +60,8 @@ first tick fires about a second after this pod starts, and the flow's POST
 back to /export_agency_async goes through this service's own Service, which
 routes nothing until the readiness probe passes. Ruuter cannot catch that
 connection failure in the flow (an `error:` step only catches a status code),
-so the whole flow answers 500. Retrying is safe: the gate is asked again on
+so the whole flow fails: HTTP 300 from the Ruuter image the chart runs, 500
+from a locally built one. Retrying is safe: the gate is asked again on
 every attempt, and an export a "failed" tick did start makes the retry answer
 `busy`. A settled answer (started, busy, a gate skip) is never retried.
 
@@ -127,18 +128,21 @@ DEFAULT_POLL_SECONDS = 300.0
 _TIMEOUT = (5.0, 60.0)
 
 # What a non-200 from the pipeline/* flows usually means, appended to the
-# warning. The published Ruuter image answers an undeployed flow 300, a
-# locally built one 500 (both seen 2026-11-28); a 500 is also a failed step,
-# such as resql-users unreachable from the gate.
-_RUUTER_STATUS_HINTS = {
-    300: " (no such flow: are the pipeline flows deployed in ruuter-internal?)",
-    500: (
-        " (pipeline flows not deployed, or a step failed, e.g. resql-users "
-        "unreachable, or content-external not yet reachable through its own "
-        "Service, as in a pod's first seconds on Kubernetes; see "
-        "ruuter-internal's log)"
-    ),
-}
+# warning. Ruuter answers a flow that is not deployed and a flow whose step
+# failed with the same status: 300 from the published image the chart runs
+# (ghcr.io/buerokratt/ruuter v2.2.1), 500 from the locally built image compose
+# runs. In minikube (2026-12-09) the chart's image answered 300 both for
+# content-external not yet reachable through its own Service (the exportAgency
+# step, in a pod's first seconds) and for CKB's Resql down (getAgency). The
+# status cannot tell them apart, so both hints name every likely cause, the
+# commonest first; ruuter-internal's log names the failing step.
+_RUUTER_FAILURE_HINT = (
+    " (a step of the flow failed, e.g. content-external not yet reachable "
+    "through its own Service in a pod's first seconds on Kubernetes, or "
+    "CKB's Resql or resql-users down; or the pipeline flows are not deployed. "
+    "ruuter-internal's log names the failing step)"
+)
+_RUUTER_STATUS_HINTS = {300: _RUUTER_FAILURE_HINT, 500: _RUUTER_FAILURE_HINT}
 
 
 class CkbCallError(RuntimeError):
@@ -175,9 +179,9 @@ class RuuterScheduleClient:
             raise CkbCallError(f"{path}: {type(exc).__name__}") from exc
         if response.status_code != 200:
             # Anything but 200 fails (raise_for_status would pass 1xx-3xx).
-            # A path with no flow behind it is never a 404: the published
-            # Ruuter image answers 300 and a locally built one 500, both with
-            # an empty body. The status only, never the body or the URL.
+            # A missing flow is never a 404, and a failed step is not a 5xx
+            # on the published image: both are 300 there and 500 on a local
+            # build. The status only, never the body or the URL.
             raise CkbCallError(
                 f"{path}: HTTP {response.status_code}"
                 f"{_RUUTER_STATUS_HINTS.get(response.status_code, '')}"

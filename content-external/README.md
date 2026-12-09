@@ -64,7 +64,7 @@ it — see the note in the table below.
 | `CKB_VAULT` | from `constants.ini` (no default in code); required for an Azure destination, an Azure manifest store, `llm_module`, or the indexer trigger | Vault's address, as for cleaning. Startup refuses a configuration that reads Vault without it. Compose sets it from the root `.env`'s `CKB_VAULT_ADDR`, default `http://ckb-vault:8200`: a unique alias of CKB's Vault, because another stack on `bykstack` may also run a `vault` service. Set `CKB_VAULT_ADDR` only to point at a different Vault. Outside compose (e.g. the Helm chart), `constants.ini`'s `http://vault:8200` applies |
 | `VAULT_TOKEN_PATH` / `VAULT_SECRET_PATH` | `VAULT_SECRET_PATH` required for an Azure destination or explicit Azure manifest store | Vault Agent sidecar (`vault-agent-content`); one agent token serves both the llm-module credential (`LLM_MODULE_VAULT_SECRET_PATH`) and the Azure credential, each read afresh on every use. `VAULT_SECRET_PATH` has no default; the Azure secret path is `blob/connections/azure_blob/content` |
 | `CONTENT_SINK` | no (default `object_store`) | `object_store` \| `llm_module` — resolved once, in one factory, at run start |
-| `EXPORT_PAGE_SIZE` | no (default `1000`, `1`–`5000`) | Documents per keyset page. Startup refuses more than 5,000 (`MAX_EXPORT_PAGE_SIZE` in `exporter/services/ckb_ruuter.py`): the `content-external/export-documents` flow buffers at most 8 MB of a page (its `limit:`), and a larger page would fail every run with HTTP 500. To go higher, raise the flow's `limit:` and that constant together. Enumeration still returns the complete list or fails. The default comes from the 50k comparison of 1,000 / 5,000 / 20,000 in [RUNBOOK.md](RUNBOOK.md#with-pagination--measured-2026-10-21). |
+| `EXPORT_PAGE_SIZE` | no (default `1000`, `1`–`5000`) | Documents per keyset page. Startup refuses more than 5,000 (`MAX_EXPORT_PAGE_SIZE` in `exporter/services/ckb_ruuter.py`): the `content-external/export-documents` flow buffers at most 8 MB of a page (its `limit:`), and a larger page would fail every run with HTTP 300 (the Ruuter image the chart runs) or 500 (a locally built one). To go higher, raise the flow's `limit:` and that constant together. Enumeration still returns the complete list or fails. The default comes from the 50k comparison of 1,000 / 5,000 / 20,000 in [RUNBOOK.md](RUNBOOK.md#with-pagination--measured-2026-10-21). |
 | `CKB_QUERY_TIMEOUT` | no (default `35`, seconds, at least `30`) | Read timeout for the watermark and every document page. Startup refuses less than 30 s: it must exceed the flows' 25 s step `timeout:` (`EXPORT_FLOW_TIMEOUT_SECONDS`), so Ruuter answers first. A timed-out query keeps running in Postgres, so lower `EXPORT_PAGE_SIZE` rather than raising either — see [RUNBOOK.md](RUNBOOK.md#signs-the-ceiling-is-being-hit). For the same reason neither a read timeout nor a Ruuter 500 is retried, while connection errors, 429, 502, 503 and 504 are (F8) |
 | `EXPORT_SCHEDULE_INTERVAL_SECONDS` | no (default `3600`, at least `60`) | Seconds between scheduled exports while the chatbot's LLM module toggle is OFF. The first fires as soon as the toggle is seen OFF ([Schedule](#schedule)) |
 | `EXPORT_SCHEDULE_POLL_SECONDS` | no (default `300`, at least `60`) | Seconds between reads of the toggle. The longest a switch takes to start or stop exports; each read is one query on the chatbot database ([Schedule](#schedule)) |
@@ -770,7 +770,8 @@ This exists for Kubernetes. The timer's first tick fires about a second after
 the pod starts, and the flow's POST back to `/export_agency_async` goes through
 this service's own Service, which routes nothing until the readiness probe
 passes. Ruuter cannot catch that connection failure inside the flow (an
-`error:` step only catches a status code), so the flow answers 500. Without the
+`error:` step only catches a status code), so the flow fails: HTTP 300 from the
+Ruuter image the chart runs, 500 from a locally built one. Without the
 retry the first export would wait a full interval; with it, the export starts
 within about 30 s of the pod starting. Changing the probes would not help: the
 first tick still comes before the pod is ready.
@@ -869,7 +870,7 @@ and reconcile flows return without calling this service:
 | `BUROKRATT_CHATBOT_WIDGET_DOMAIN_ID` empty (the repo default) | skip | `chatbot_domain_not_configured` |
 | The domain is not an active widget domain (typo, removed) | skip | `chatbot_domain_unknown` |
 | `resql-users` answers with an error status | skip | `toggle_unreadable` |
-| `resql-users` cannot be reached | the flow fails (HTTP 500); nothing runs | — |
+| `resql-users` cannot be reached | the flow fails (HTTP 300 from the Ruuter image the chart runs, 500 from a locally built one); nothing runs | — |
 | Latest value for the domain is `'true'` | skip | `llm_module_active` |
 | Latest value is `'false'`, or the domain has no row | **run** | `llm_module_inactive` |
 
@@ -1149,6 +1150,11 @@ What the object-store sink does and doesn't touch:
   `span`. There is **no `metadata.json`**: a blob indexer reads one blob as
   one search document and cannot join two, so a separate metadata blob would
   only be indexed as a junk document. `chunk_id` is the natural index key.
+  A destination exported in the earlier layout (record-less chunks beside a
+  `metadata.json`) is migrated by the export itself: it republishes those
+  documents and removes the `metadata.json`, then remembers in
+  `$CONTENT_WORK_DIR/_layout/` that the destination is clean (RUNBOOK,
+  "Migrating an object-store destination to self-describing chunks").
 - **Chunk `00000` stands in for the record.** It is written first, so it
   always carries the newest `chunk_count`. On delete, every other object
   under the document goes first, and chunk `00000` only once they are

@@ -400,6 +400,31 @@ class ContentSink(ABC):
         self._require(self.capabilities.can_list, "can_list")
         return self._list_documents()
 
+    def legacy_record_documents(self) -> frozenset[str]:
+        """The documents that still hold a record object from an earlier
+        layout of this destination, which a reader of the destination would
+        take for content of its own.
+
+        The object-store sink once wrote `documents/<id>/metadata.json` beside
+        record-less chunks; a blob indexer indexes that file as a junk search
+        document and cannot join it to the chunks. The coordinator republishes
+        each document named here, so its chunks carry the record, then removes
+        the legacy object (`remove_legacy_records`). A sink that never had an
+        earlier layout finds none, which is the default."""
+        return self._legacy_record_documents()
+
+    def remove_legacy_records(self, document_ids: Sequence[str]) -> DeleteOutcome[str]:
+        """Remove the legacy record object of each document, and nothing
+        else: never a chunk. Duplicates are reported once; empty input does
+        nothing; a document the sink forgot to report is recorded as failed.
+        A document with no legacy record left reports `missing`."""
+        requested = tuple(dict.fromkeys(document_ids))
+        if not requested:
+            return DeleteOutcome()
+        return account_for_requested(
+            requested, self._remove_legacy_records(requested), reporter=self._reporter
+        )
+
     # -- sink hooks --------------------------------------------------------
 
     @abstractmethod
@@ -451,6 +476,19 @@ class ContentSink(ABC):
         raise NotSupported(
             f"{self._reporter} declares can_list but does not list documents"
         )
+
+    def _legacy_record_documents(self) -> frozenset[str]:
+        """Documents holding a legacy record object. A sink with no earlier
+        layout has none."""
+        return frozenset()
+
+    def _remove_legacy_records(
+        self, document_ids: tuple[str, ...]
+    ) -> DeleteOutcome[str]:
+        """Remove de-duplicated, non-empty `document_ids`' legacy record
+        objects. Only reached for documents `_legacy_record_documents` named,
+        so a sink with no earlier layout refuses."""
+        raise NotSupported(f"{self._reporter} has no legacy record objects")
 
     # -- helpers -----------------------------------------------------------
 

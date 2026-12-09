@@ -51,7 +51,8 @@ checkAgency:
 
 # Post only the first agency; the exporter fails loudly if A17's one-agency rule is broken.
 #
-# If content-external cannot be reached, Ruuter fails this flow (HTTP 500): an
+# If content-external cannot be reached, Ruuter fails this flow (HTTP 300 from
+# the published Ruuter image the chart runs, 500 from a local build): an
 # `error:` step catches only a status code, not a connection failure. That is
 # expected for a few seconds after content-external's pod starts on Kubernetes,
 # before its Service routes to it; content-external retries a failed tick after

@@ -67,13 +67,22 @@ logs `content-external schedule tick failed (attempt N): CKB did not answer
 - **One such WARNING right after the pod starts on Kubernetes, then `tick:
   started after 1 failed attempt`.** Expected and harmless: the tick fired
   before the readiness probe let the Service route CKB's POST back to this
-  pod, so the flow answered 500. Nothing to do.
+  pod, so the flow's `exportAgency` step failed. Nothing to do. On Helm the
+  WARNING says `HTTP 300`, on Compose `HTTP 500`: see below.
 - **The attempt count keeps rising** (`/health`'s
-  `export_schedule.consecutive_tick_failures`). Read ruuter-internal's log for
-  the failing step of `pipeline/content-export`. HTTP 300 or 500 with an empty
-  body means the flow is not deployed; a failed `exportAgency` step means
-  ruuter-internal cannot reach `CKB_CONTENT_EXTERNAL` (check that constant
-  and this pod's readiness); a failed gate step means `resql-users` is down.
+  `export_schedule.consecutive_tick_failures`). The status does not say why.
+  Ruuter answers a failed step and a flow that is not deployed with the same
+  code: **300** from the image the chart runs (`ghcr.io/buerokratt/ruuter:v2.2.1`),
+  **500** from a locally built one (Compose). Read ruuter-internal's log for
+  `pipeline/content-export` at the attempt's time:
+
+  | ruuter-internal's log shows | Cause |
+  |---|---|
+  | `Error: exportAgency` | ruuter-internal cannot reach `CKB_CONTENT_EXTERNAL`. Check that constant and this pod's readiness |
+  | `Error: getAgency` | `resql-ckb` is down or restarting |
+  | `Error: getLlmModuleActive` | `resql-users` is down |
+  | `Received request for non existent DSL: pipeline/content-export` (the chart's image), or no line at all for the request (a local build) | The pipeline flows are not deployed. Deploy the DSL from the same release, then restart ruuter-internal |
+
   `next_tick_at` says when the next attempt is due.
 
 The CLI (`run_sync`, `run_ops`) ignores the gate. Check the toggle before
@@ -134,8 +143,8 @@ semantics and first-run safeguards are in
    document's whole record (`source_url`, `source.page_title`, `agency_id`,
    `chunk_count`, …) beside `text`. On the object-store sink there is no
    `metadata.json`; one under `documents/` is left over from the earlier
-   layout (see "Migrating an object-store destination to self-describing
-   chunks").
+   layout, and the export removes it itself (see "Migrating an object-store
+   destination to self-describing chunks").
 4. Run the full export by hand and retain the JSON report:
 
    ```bash
@@ -672,36 +681,37 @@ After cleanup, verify the seed watermark has `maxUpdatedAt` at 12:00 and
 `liveCount` 3, and that following the paged endpoint to a short page yields the
 seed's four rows.
 
-## A run fails with HTTP 500 from a CKB read
+## A run fails with HTTP 300 or 500 from a CKB read
 
 The run line shows `error_type=AgencyCountUnavailableError` or
 `DocumentSourceError`, and the error line reads, for example:
 
 ```
-agency count: Ruuter-internal read failed (HTTP 500: Resql down or timed out,
+agency count: Ruuter-internal read failed (HTTP 300: Resql down or timed out,
 page over the flow's limit, or content-external flows not deployed; see
 ruuter-internal's log)
 ```
 
-Ruuter answers every one of these with a bare 500, so the exporter cannot tell
-them apart; ruuter-internal's log can. Find the request for the
-`content-external/*` flow at that time:
+The status depends on the Ruuter image, not on the cause. The **published**
+image the chart runs (`ghcr.io/buerokratt/ruuter:v2.2.1`) answers every one
+of these causes with **300**: a flow that does not exist (empty body, seen
+2026-11-28) and a flow whose Resql step failed (`{"response":null}`, seen with
+resql-ckb down, 2026-12-09). A **locally built** Ruuter (Compose) answers all
+of them with **500**. Neither ever answers 404. The exporter never retries
+either status and cannot tell the causes apart; ruuter-internal's log can.
+Find the request for the `content-external/*` flow at that time:
 
 | ruuter-internal's log shows | Cause | What to do |
 |---|---|---|
-| Nothing at all for the request — no `Request received for DSL: content-external/…` line (observed locally 2026-11-28: an undeployed flow answers 500 and logs nothing) | **The flows are not deployed.** In Kubernetes ruuter-internal clones its DSL from `buerokratt/Common-Knowledge`; an exporter image deployed before the flows are in what it clones fails every run | Merge `DSL/Ruuter.internal/ckb/GET/content-external/` into what ruuter-internal clones, then restart ruuter-internal (it reads DSL only at startup) |
-| The Resql step failing with a connection error | **Resql was down or restarting** | Nothing, once Resql is back. This is **expected**: a Ruuter 500 is never retried (it may be a query still running), so a Resql restart fails that run, and the next tick recovers it |
+| `Received request for non existent DSL: content-external/…` (the chart's image, seen 2026-12-09), or nothing at all for the request (a local build, seen 2026-11-28) | **The flows are not deployed.** In Kubernetes ruuter-internal clones its DSL from `buerokratt/Common-Knowledge`; an exporter image deployed before the flows are in what it clones fails every run | Merge `DSL/Ruuter.internal/ckb/GET/content-external/` into what ruuter-internal clones, then restart ruuter-internal (it reads DSL only at startup) |
+| The Resql step failing with a connection error (`Error: getAgencies`, `Error: getWatermark`, …) | **Resql was down or restarting** | Nothing, once Resql is back. This is **expected**: a Ruuter 300 or 500 is never retried (it may be a query still running), so a Resql restart fails that run, and the next tick recovers it |
 | The Resql step failing with a timeout after 25 s | **A query is too slow** | See [Signs the ceiling is being hit](#signs-the-ceiling-is-being-hit) |
 | `DataBufferLimitException` | **A page outgrew the flow's `limit:`** | Should not happen within `EXPORT_PAGE_SIZE`'s 5,000 ceiling; check for unusually long rows, and lower `EXPORT_PAGE_SIZE` |
 
-That 500 is how a **locally built** Ruuter (Compose) answers a flow that does
-not exist. The **published** image the chart runs
-(`ghcr.io/buerokratt/ruuter:v2.2.1`) answers it 300 with an empty body instead
-(seen in minikube, 2026-11-28); neither ever answers 404. The exporter fails
-the run on the 300 at once, never retrying it, and says `HTTP 300: no such
-flow: are the content-external flows deployed in ruuter-internal?`: the first
-row's cause. The export timer's warning for `pipeline/content-export-status`
-names the same 300 or 500 the same way.
+The export timer's warnings for `pipeline/content-export` and
+`pipeline/content-export-status` get the same 300 or 500 for the same
+reasons; [Operating the export](#operating-the-export) lists the
+ruuter-internal log line for each of their causes.
 
 ## Signs the ceiling is being hit
 
@@ -1048,28 +1058,48 @@ cannot join two. A destination exported before this change still has:
 - one `metadata.json` per document, which the indexer would index as a
   document of its own.
 
-An unchanged document is never re-sent, so an ordinary export does not fix
-either problem. Once, after deploying this version:
+**The export migrates the destination itself. No operator step and no purge
+is needed.** The first run after deploying this version, scheduled or by
+hand, does it:
 
-1. Purge the agency exactly as in "Purging an agency" above, steps 1–4.
-   The new sink treats every legacy `metadata.json` as a stray under its
-   document: the agency delete removes it with the chunks, and the residual
-   check then reports `residual=verified_empty`. A leftover `metadata.json`
-   with no chunks beside it does not count as content, so it cannot make the
-   destination read as populated.
-2. Re-enable the schedule, or run `python -m exporter.run_sync --agency-id
-   <agency>` by hand. The export republishes every document, and every chunk
-   now carries its record.
-3. Check one blob, as in "First deployment (bootstrap)" step 3. It should have
-   `source_url`, `source.page_title`, `agency_id` and `chunk_count` beside
-   `text`, and no `metadata.json` should appear anywhere under `documents/`.
-4. Azure AI Search: with the [indexer trigger](#azure-ai-search-indexer) on,
-   the purge and the export each ran the indexer already
-   (`indexer_trigger=triggered`). Otherwise run it by hand, or let its
-   schedule pick the changes up.
-   If documents indexed from `metadata.json` blobs are still in the index,
-   delete them. Their keys are whatever the indexer derived from those blob
-   paths, and the blobs themselves are gone.
+1. Before Gate 1 it lists the agency's `documents/` for `metadata.json`
+   objects and logs
+   `run <id>: N document(s) are in the earlier layout ...; republishing them
+   and removing the metadata.json`. Gate 1 does not skip that run, even
+   though nothing changed in CKB.
+2. It republishes each of those documents in full, so every chunk carries
+   the record. They count in `content_changed_count` and in the report's
+   `legacy_layout_republished_count`.
+3. Before the manifest commit, it removes the `metadata.json` of every
+   document whose republish landed, plus any whose document is not in the
+   manifest at all. Expect
+   `earlier layout: N metadata.json removed, 0 document(s) left for the next
+   run` and `legacy_records_removed_count` = N.
+   A document whose republish failed this run keeps its `metadata.json`. That
+   file is what finds the document again next run, so a document is never
+   left with its record nowhere.
+4. The next run lists again, finds nothing and writes
+   `$CONTENT_WORK_DIR/_layout/<agency>.verified`. From then on a quiet tick
+   does not list the destination at all.
+
+A failure in the listing or in a removal is a WARNING, never the run's
+failure, and the next run retries it. If a removal fails, the next run
+republishes those documents again before retrying, which costs time but
+nothing else. A blob store that cannot list (an S3 gateway without
+ListObjectsV2) cannot be checked, so the export does nothing there. Purge and
+re-export it as in "Purging an agency" if it was exported before this change.
+
+To check, read one blob as in "First deployment (bootstrap)" step 3. It
+should have `source_url`, `source.page_title`, `agency_id` and `chunk_count`
+beside `text`. No `metadata.json` should be left under `documents/`.
+
+Azure AI Search: with the [indexer trigger](#azure-ai-search-indexer) on, the
+migrating run ran the indexer (`indexer_trigger=triggered`). Otherwise run it
+by hand, or let its schedule pick the changes up. Whether the documents the
+indexer built from `metadata.json` blobs leave the index depends on the data
+source's deletion detection: with native blob soft delete they go on the next
+indexer run. Without it, delete them by hand; their keys are whatever the
+indexer derived from those blob paths.
 
 From then on, a metadata-only change (a new page title) rewrites every chunk
 of that document. The run report counts each one in

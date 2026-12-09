@@ -305,6 +305,13 @@ class RunReport:
     # no metadata-only merge (L8): a cheap path that became an expensive one,
     # reported rather than hidden.
     metadata_full_repush_count: int = 0
+    # The earlier object-store layout (record-less chunks beside a
+    # metadata.json per document), migrated by this run: documents
+    # republished so every chunk carries the record (also counted in
+    # content_changed_count), and legacy metadata.json objects removed. Both
+    # stay 0 once the destination is migrated, and on every other sink.
+    legacy_layout_republished_count: int = 0
+    legacy_records_removed_count: int = 0
 
     # Citation cross-checks (C2): documents cited from source_file.url
     # because the sidecar's source_url was unusable, and documents whose two
