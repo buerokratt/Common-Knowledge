@@ -6,7 +6,15 @@ services:
     restart: unless-stopped
     command: ["vault", "server", "-config=/vault/config/config.hcl"]
     networks:
-      - bykstack
+      bykstack:
+        # bykstack is shared with other Bürokratt stacks, several of which run
+        # their own `vault` service. A bare `vault` hostname can then resolve
+        # to a foreign Vault that rejects CKB's tokens (403). Every CKB client
+        # therefore defaults to this unique alias: CKB_VAULT_ADDR, default
+        # http://ckb-vault:8200. Defined here, alongside that default, so the
+        # two cannot drift apart. Set CKB_VAULT_ADDR in the root .env only to
+        # point CKB at a different Vault.
+        aliases: [ckb-vault]
     environment:
       VAULT_ADDR: "http://0.0.0.0:8200"
       VAULT_SKIP_VERIFY_CONFIG_PERMISSIONS: "true"
@@ -54,7 +62,7 @@ services:
         chown -R vault:vault /agent/credentials /agent/out /agent/content-out /vault/data &&
         su vault -s /bin/sh /vault/init.sh
     environment:
-      VAULT_ADDR: "http://vault:8200"
+      VAULT_ADDR: "${CKB_VAULT_ADDR:-http://ckb-vault:8200}"
     depends_on:
       vault:
         condition: service_healthy
@@ -75,7 +83,7 @@ services:
       - ./vault/agents/cleaner/agent.hcl:/vault/agent-cleaner.hcl:ro
     command: ["vault", "agent", "-config=/vault/agent-cleaner.hcl", "-log-level=info"]
     environment:
-      VAULT_ADDR: "http://vault:8200"
+      VAULT_ADDR: "${CKB_VAULT_ADDR:-http://ckb-vault:8200}"
     cap_add:
       - IPC_LOCK
     healthcheck:
@@ -108,7 +116,7 @@ services:
       - ./vault/agents/content/agent.hcl:/vault/agent-content.hcl:ro
     command: ["vault", "agent", "-config=/vault/agent-content.hcl", "-log-level=info"]
     environment:
-      VAULT_ADDR: "http://vault:8200"
+      VAULT_ADDR: "${CKB_VAULT_ADDR:-http://ckb-vault:8200}"
     cap_add:
       - IPC_LOCK
     healthcheck:
@@ -516,6 +524,8 @@ services:
       - vault-agent-token:/agent/out:ro
       - ./constants.ini:/app/constants.ini:ro
     environment:
+      # Overrides CKB_VAULT in constants.ini; see the vault service's alias.
+      - CKB_VAULT=${CKB_VAULT_ADDR:-http://ckb-vault:8200}
       - VAULT_TOKEN_PATH=/agent/out/token
       - VAULT_SECRET_PATH=llm/connections/azure_openai/cleaner
     networks:
@@ -655,6 +665,8 @@ services:
       - AZURE_STORAGE_CONTAINER=${AZURE_STORAGE_CONTAINER:-}
       # The Azure Blob credential, read from Vault per run through this
       # service's own agent token. Unused while the backend is s3.
+      # Overrides CKB_VAULT in constants.ini; see the vault service's alias.
+      - CKB_VAULT=${CKB_VAULT_ADDR:-http://ckb-vault:8200}
       - VAULT_TOKEN_PATH=/agent/out/token
       - VAULT_SECRET_PATH=blob/connections/azure_blob/content
       # The Azure AI Search indexer trigger: off while empty. Staging sets, in
