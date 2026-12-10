@@ -16,7 +16,7 @@ CONSTANTS_FILES = (
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=CONSTANTS_FILES, extra="ignore")
 
-    ckb_ruuter_internal: str = ""
+    ckb_ruuter_internal: str
     export_path: DirectoryPath = Path("/exported-data")
     export_page_size: int = 1000
     ckb_request_timeout: int = 35
