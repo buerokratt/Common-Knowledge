@@ -6,7 +6,15 @@ services:
     restart: unless-stopped
     command: ["vault", "server", "-config=/vault/config/config.hcl"]
     networks:
-      - bykstack
+      bykstack:
+        # bykstack is shared with other Bürokratt stacks, several of which run
+        # their own `vault` service. A bare `vault` hostname can then resolve
+        # to a foreign Vault that rejects CKB's tokens (403). Every CKB client
+        # therefore defaults to this unique alias: CKB_VAULT_ADDR, default
+        # http://ckb-vault:8200. Defined here, alongside that default, so the
+        # two cannot drift apart. Set CKB_VAULT_ADDR in the root .env only to
+        # point CKB at a different Vault.
+        aliases: [ckb-vault]
     environment:
       VAULT_ADDR: "http://0.0.0.0:8200"
       VAULT_SKIP_VERIFY_CONFIG_PERMISSIONS: "true"
@@ -54,7 +62,7 @@ services:
         chown -R vault:vault /agent/credentials /agent/out /agent/content-out /vault/data &&
         su vault -s /bin/sh /vault/init.sh
     environment:
-      VAULT_ADDR: "http://vault:8200"
+      VAULT_ADDR: "${CKB_VAULT_ADDR:-http://ckb-vault:8200}"
     depends_on:
       vault:
         condition: service_healthy
@@ -75,7 +83,7 @@ services:
       - ./vault/agents/cleaner/agent.hcl:/vault/agent-cleaner.hcl:ro
     command: ["vault", "agent", "-config=/vault/agent-cleaner.hcl", "-log-level=info"]
     environment:
-      VAULT_ADDR: "http://vault:8200"
+      VAULT_ADDR: "${CKB_VAULT_ADDR:-http://ckb-vault:8200}"
     cap_add:
       - IPC_LOCK
     healthcheck:
@@ -108,7 +116,7 @@ services:
       - ./vault/agents/content/agent.hcl:/vault/agent-content.hcl:ro
     command: ["vault", "agent", "-config=/vault/agent-content.hcl", "-log-level=info"]
     environment:
-      VAULT_ADDR: "http://vault:8200"
+      VAULT_ADDR: "${CKB_VAULT_ADDR:-http://ckb-vault:8200}"
     cap_add:
       - IPC_LOCK
     healthcheck:
@@ -328,8 +336,8 @@ services:
   data-export:
     container_name: data-export
     build:
-      context: ./data-export
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: data-export/Dockerfile
     ports:
       - 8889:8888
     depends_on:
@@ -473,7 +481,8 @@ services:
   scrapper-server:
     container_name: scrapper-server
     build:
-      context: ./scrapper
+      context: .
+      dockerfile: scrapper/Dockerfile
       target: server
     ports:
       - 8080:8080
@@ -491,7 +500,8 @@ services:
   scrapper-celery:
     container_name: scrapper-celery
     build:
-      context: ./scrapper
+      context: .
+      dockerfile: scrapper/Dockerfile
       target: celery
     volumes:
       - ./scrapped-data:/scrapped-data
@@ -516,6 +526,8 @@ services:
       - vault-agent-token:/agent/out:ro
       - ./constants.ini:/app/constants.ini:ro
     environment:
+      # Overrides CKB_VAULT in constants.ini; see the vault service's alias.
+      - CKB_VAULT=${CKB_VAULT_ADDR:-http://ckb-vault:8200}
       - VAULT_TOKEN_PATH=/agent/out/token
       - VAULT_SECRET_PATH=llm/connections/azure_openai/cleaner
     networks:
@@ -539,6 +551,9 @@ services:
       - 8125:8125
     volumes:
       - content-external-work:/var/lib/content-external
+      # Service endpoints (CKB_RUUTER_INTERNAL, CKB_VAULT): never defaults in
+      # code. Startup refuses without CKB_RUUTER_INTERNAL.
+      - ./constants.ini:/app/constants.ini:ro
       # vault-agent-content's token, read per llm-module operation (L11) and
       # per Azure Blob store build (Stage H). Empty unless the llm-module or
       # azure-blob profile runs; an s3 deployment never reads it. No
@@ -652,6 +667,8 @@ services:
       - AZURE_STORAGE_CONTAINER=${AZURE_STORAGE_CONTAINER:-}
       # The Azure Blob credential, read from Vault per run through this
       # service's own agent token. Unused while the backend is s3.
+      # Overrides CKB_VAULT in constants.ini; see the vault service's alias.
+      - CKB_VAULT=${CKB_VAULT_ADDR:-http://ckb-vault:8200}
       - VAULT_TOKEN_PATH=/agent/out/token
       - VAULT_SECRET_PATH=blob/connections/azure_blob/content
     # s3 does not use Vault; an azure_blob run without a token fails with ConfigurationError.

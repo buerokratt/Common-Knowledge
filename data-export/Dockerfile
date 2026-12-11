@@ -1,4 +1,7 @@
-FROM python:3.12-slim
+# Pinned by digest (python:3.12.16-slim) so rebuilds are reproducible; bump the digest
+# deliberately to pick up Debian security updates. (The app runs on the uv-managed CPython
+# that matches requires-python / .python-version, not on this image's Python.)
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -7,7 +10,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
     PATH="/opt/venv/bin:$PATH"
 
-COPY --from=ghcr.io/astral-sh/uv:0.11.8 /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /uvx /usr/local/bin/
 
 WORKDIR /app
 RUN mkdir /exported-data

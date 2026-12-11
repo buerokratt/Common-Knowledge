@@ -12,6 +12,23 @@ from api.models import EntityToClean
 
 logger = logging.getLogger(__name__)
 
+# error_type values sent to the run's error report (monitoring.source_run_page).
+# A file that could not be cleaned at all:
+ERROR_TYPE_CLEANING = "cleaning"
+# A file that WAS cleaned, but only by recovering from errors on the way (e.g.
+# an LLM outage answered by the BeautifulSoup fallback) -- kept apart so the
+# report does not present a cleaned page as a missing one:
+ERROR_TYPE_CLEANING_RECOVERED = "cleaning_recovered"
+
+# error_message is part of a btree index on monitoring.source_run_page, and
+# PostgreSQL rejects an index row over 2704 bytes -- so an over-long message
+# makes the insert fail and the report entry is lost. The index row also holds
+# the URL and the IDs, so the message is capped well below that limit, in
+# bytes (non-ASCII text such as Estonian takes 2 bytes per character in UTF-8).
+# The full message is still written to the cleaning log.
+MAX_ERROR_MESSAGE_BYTES = 1500
+_TRUNCATION_MARKER = " ... [truncated]"
+
 # Query/form params commonly used to pass credentials or tokens.
 _SENSITIVE_PARAM_NAMES = (
     "token",
@@ -51,6 +68,18 @@ def sanitize_sensitive_text(text: str) -> str:
     return sanitized
 
 
+def cap_error_message(message: str) -> str:
+    """
+    Cut *message* to at most MAX_ERROR_MESSAGE_BYTES of UTF-8, marking the
+    cut, so it always fits the error report's index. Never splits a character.
+    """
+    encoded = message.encode("utf-8")
+    if len(encoded) <= MAX_ERROR_MESSAGE_BYTES:
+        return message
+    limit = MAX_ERROR_MESSAGE_BYTES - len(_TRUNCATION_MARKER.encode("utf-8"))
+    return encoded[:limit].decode("utf-8", errors="ignore") + _TRUNCATION_MARKER
+
+
 def send_error(
     url: str,
     error_type: str,
@@ -67,7 +96,11 @@ def send_error(
                 "url": url,
                 "scraped_at": scraped_at,
                 "error_type": error_type,
-                "error_message": sanitize_sensitive_text(error_message),
+                # Redact first, so a cut can never leave half a secret behind
+                # the redaction patterns.
+                "error_message": cap_error_message(
+                    sanitize_sensitive_text(error_message)
+                ),
                 "source_base_id": source_base_id,
                 "agency_base_id": agency_base_id,
                 "source_run_report_base_id": source_run_report_base_id,
@@ -92,7 +125,7 @@ def catch_error(entity: EntityToClean) -> Iterator[None]:
         logger.error(f"[cleaning] {entity.url}: {e}")
         send_error(
             entity.url,
-            "cleaning",
+            ERROR_TYPE_CLEANING,
             str(e),
             entity.source_base_id,
             entity.agency_base_id,
