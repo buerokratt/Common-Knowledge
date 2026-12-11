@@ -1,7 +1,7 @@
 import { FC, useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   MdOutlineDeleteOutline,
   MdAccessTime,
@@ -22,6 +22,7 @@ import {
   FileUploader,
   Tooltip,
 } from 'components';
+import { getPaginationFromSearchParams } from 'components/DataTable';
 import {
   ColumnDef,
   PaginationState,
@@ -104,10 +105,10 @@ const Agency: FC = () => {
   const [deleteModal, setDeleteModal] = useState<Source | null>(null);
 
   // Add table state for server-side pagination and sorting
-  const [pagination, setPagination] = useState<PaginationState>({
-    pageIndex: 0,
-    pageSize: 10,
-  });
+  const [searchParams] = useSearchParams();
+  const [pagination, setPagination] = useState<PaginationState>(() =>
+    getPaginationFromSearchParams(searchParams)
+  );
   const [sorting, setSorting] = useState<SortingState>([]);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
 

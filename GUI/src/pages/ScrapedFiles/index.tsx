@@ -1,7 +1,7 @@
 import { FC, useState, useMemo, useRef, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useSearchParams } from 'react-router-dom';
 import {
   MdRefresh,
   MdOutlineViewColumn,
@@ -24,6 +24,7 @@ import {
   Tooltip,
   MultiselectAction,
 } from 'components';
+import { getPaginationFromSearchParams } from 'components/DataTable';
 import {
   ColumnDef,
   PaginationState,
@@ -79,10 +80,10 @@ const ScrapedFiles: FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
 
   // Table state for server-side pagination and sorting
-  const [pagination, setPagination] = useState<PaginationState>({
-    pageIndex: 0,
-    pageSize: 10,
-  });
+  const [searchParams] = useSearchParams();
+  const [pagination, setPagination] = useState<PaginationState>(() =>
+    getPaginationFromSearchParams(searchParams)
+  );
 
   // Handle search input change
   const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
