@@ -58,6 +58,37 @@ and `/health` does not move. Act on the `reason`:
 | `chatbot_domain_unknown` | content-external logs one WARNING naming the value: `BUROKRATT_CHATBOT_WIDGET_DOMAIN_ID=<value> is not an active chatbot widget domain`. The UUID is not an active row in the chatbot's `widget_domains`. Check it for typos and confirm the domain is active. |
 | `toggle_unreadable` | `resql-users` failed or is down. Check its log and its connection to the chatbot's `byk` database. |
 
+A failed tick (`last_tick_result` `unreachable` when Ruuter did not answer,
+`http_<status>` when its flow failed) is retried after 30 s, then 60 s, 120 s
+and so on, never more than the interval apart
+([A failed tick is retried](README.md#a-failed-tick-is-retried)). Each attempt
+logs `content-external schedule tick failed (attempt N): CKB's flow failed
+(/pipeline/content-export: HTTP …); retrying in …s`, or `CKB did not answer
+(/pipeline/content-export: ConnectionError)` when Ruuter itself is down.
+`last_tick_result: no_agency` is not a failure: CKB has no agency yet, and the
+next tick is a full interval later.
+
+- **One such WARNING right after the pod starts on Kubernetes, then `tick:
+  started after 1 failed attempt`.** Expected and harmless: the tick fired
+  before the readiness probe let the Service route CKB's POST back to this
+  pod, so the flow's `exportAgency` step failed. Nothing to do. On Helm the
+  WARNING says `HTTP 300`, on Compose `HTTP 500`: see below.
+- **The attempt count keeps rising** (`/health`'s
+  `export_schedule.consecutive_tick_failures`). The status does not say why.
+  Ruuter answers a failed step and a flow that is not deployed with the same
+  code: **300** from the image the chart runs (`ghcr.io/buerokratt/ruuter:v2.2.1`),
+  **500** from a locally built one (Compose). Read ruuter-internal's log for
+  `pipeline/content-export` at the attempt's time:
+
+  | ruuter-internal's log shows | Cause |
+  |---|---|
+  | `Error: exportAgency` | ruuter-internal cannot reach `CKB_CONTENT_EXTERNAL`. Check that constant and this pod's readiness |
+  | `Error: getAgency` | `resql-ckb` is down or restarting |
+  | `Error: getLlmModuleActive` | `resql-users` is down |
+  | `Received request for non existent DSL: pipeline/content-export` (the chart's image), or no line at all for the request (a local build) | The pipeline flows are not deployed. Deploy the DSL from the same release, then restart ruuter-internal |
+
+  `next_tick_at` says when the next attempt is due.
+
 The CLI (`run_sync`, `run_ops`) ignores the gate. Check the toggle before
 exporting by hand while it is ON.
 
@@ -112,7 +143,12 @@ semantics and first-run safeguards are in
 
    Check the stored chunk shape, recompute a few chunk ids locally with
    `make_chunk_id(agency_id, document_id, ordinal)` from
-   [ids.py](exporter/core/ids.py), and read one `metadata.json`.
+   [ids.py](exporter/core/ids.py), and read one chunk blob: it carries the
+   document's whole record (`source_url`, `source.page_title`, `agency_id`,
+   `chunk_count`, …) beside `text`. On the object-store sink there is no
+   `metadata.json`; one under `documents/` is left over from the earlier
+   layout, and the export removes it itself (see "Migrating an object-store
+   destination to self-describing chunks").
 4. Run the full export by hand and retain the JSON report:
 
    ```bash
@@ -180,6 +216,82 @@ The image runs as root, which is the only reason it can read the agent's
 token file (owned by `vault:vault`, mode 0640). Adding a `USER` to the
 Dockerfile needs the token file's mode or group set deliberately in the
 agent's sink, or every Azure run fails reading the token.
+
+## Azure AI Search indexer
+
+With `AZURE_SEARCH_VAULT_SECRET_PATH` set (on Helm,
+`contentExternal.azure.searchVaultSecretPath`), every run that changed the
+container asks the search indexer over it to run. That is an export, a
+drain, a purge or a `reconcile --repair`. See
+[README.md](README.md#azure-ai-search-indexer) for what triggers it and why.
+
+**Switching it on**
+
+1. **Check that the Azure resources exist:** the indexer, its data source on
+   `<prefix>/agencies/` (see [Manifest location](#manifest-location-temporary))
+   and its index. This service only runs the indexer, never creates one.
+   Give the data source a deletion-detection policy (native blob soft delete
+   on the storage account). Without one, a document this service deletes
+   stays in the index.
+2. **Replace the placeholders** `vault/init.sh` seeded, with `vault kv put`:
+
+   ```bash
+   vault kv put secret/content-external/azure_search \
+     service_name=<search service name, not its URL> \
+     indexer_name=<indexer name> \
+     admin_key=<admin key>
+   ```
+
+   A query key cannot run an indexer: use an admin key. On a central Vault the
+   path sits under the platform team's prefix
+   ([docs/staging-deployment.md](docs/staging-deployment.md), §2.4).
+3. **Set the address and the variable.** The repo ships
+   `AZURE_SEARCH_ENDPOINT` empty. On the public cloud set it to
+   `https://{service_name}.search.windows.net`, braces included:
+   `{service_name}` is filled from the secret. https:// only.
+   - Compose: that line in the root `constants.ini`, plus
+     `AZURE_SEARCH_VAULT_SECRET_PATH=content-external/azure_search` in the
+     root `.env`, then recreate `content-external`.
+   - Helm: `--set 'contentExternal.azure.searchEndpoint=https://{service_name}.search.windows.net'`
+     and `--set contentExternal.azure.searchVaultSecretPath=content-external/azure_search`.
+     Rendering refuses the second without the first.
+4. **Check the next run that changes something:** its `content-external run`
+   line should say `indexer_trigger=triggered`, followed by `content-external
+   indexer ... outcome=triggered`. The indexer's execution history in the
+   Azure portal should show a run starting at that time.
+
+**Reading `indexer_trigger=`.** It is in the run line, `last_run.json`,
+`/health`'s `last_run`, and every `content-external drain|reconcile|purge`
+line. It never changes the run's outcome.
+
+| Value | Meaning | What to do |
+|---|---|---|
+| `disabled` | The variable is not set | Nothing, unless the trigger should be on |
+| `not_needed` | Nothing changed, nothing pending | Nothing |
+| `triggered` | Azure accepted the run request (202) | Nothing |
+| `pending` | The run failed after changing something | Nothing; the next completed run triggers |
+| `already_running` | The indexer was mid-run (409). That pass may have started before this run's writes | Nothing; the next run asks again |
+| `failed` | Vault or the search service refused or did not answer | Read the `content-external indexer ... outcome=failed` line (below). The next run asks again |
+
+**Causes of `failed`:**
+
+- `Vault secret ... still holds a placeholder`, `has no '...' value`, or
+  `invalid 'service_name'`: fix the secret with `vault kv put`.
+  `service_name` is the name only, e.g. `ckb-search`, not
+  `https://ckb-search.search.windows.net`.
+- `HTTP 403`: the key is not an admin key, or was rotated away.
+- `HTTP 404`: the indexer name or the service name is wrong.
+- `Vault refused the read ... (HTTP 403)`: `content-external-policy` does
+  not grant the path.
+- `ConnectionError` or `Timeout`: the search service is unreachable from the
+  pod. Check egress to `*.search.windows.net`.
+
+**The pending marker.** While a trigger is owed,
+`<CONTENT_WORK_DIR>/indexer_trigger_pending` exists, and every run asks again
+until Azure answers 202. To stop it asking (the trigger was switched off, or
+the indexer was run by hand), delete the file. To make the next run ask even
+though nothing changed, `touch` it. Either way, do it while no run holds the
+lock.
 
 ## Export query ceiling (#320)
 
@@ -578,36 +690,37 @@ After cleanup, verify the seed watermark has `maxUpdatedAt` at 12:00 and
 `liveCount` 3, and that following the paged endpoint to a short page yields the
 seed's four rows.
 
-## A run fails with HTTP 500 from a CKB read
+## A run fails with HTTP 300 or 500 from a CKB read
 
 The run line shows `error_type=AgencyCountUnavailableError` or
 `DocumentSourceError`, and the error line reads, for example:
 
 ```
-agency count: Ruuter-internal read failed (HTTP 500: Resql down or timed out,
+agency count: Ruuter-internal read failed (HTTP 300: Resql down or timed out,
 page over the flow's limit, or content-external flows not deployed; see
 ruuter-internal's log)
 ```
 
-Ruuter answers every one of these with a bare 500, so the exporter cannot tell
-them apart; ruuter-internal's log can. Find the request for the
-`content-external/*` flow at that time:
+The status depends on the Ruuter image, not on the cause. The **published**
+image the chart runs (`ghcr.io/buerokratt/ruuter:v2.2.1`) answers every one
+of these causes with **300**: a flow that does not exist (empty body, seen
+2026-11-28) and a flow whose Resql step failed (`{"response":null}`, seen with
+resql-ckb down, 2026-12-09). A **locally built** Ruuter (Compose) answers all
+of them with **500**. Neither ever answers 404. The exporter never retries
+either status and cannot tell the causes apart; ruuter-internal's log can.
+Find the request for the `content-external/*` flow at that time:
 
 | ruuter-internal's log shows | Cause | What to do |
 |---|---|---|
-| Nothing at all for the request — no `Request received for DSL: content-external/…` line (observed locally 2026-11-28: an undeployed flow answers 500 and logs nothing) | **The flows are not deployed.** In Kubernetes ruuter-internal clones its DSL from `buerokratt/Common-Knowledge`; an exporter image deployed before the flows are in what it clones fails every run | Merge `DSL/Ruuter.internal/ckb/GET/content-external/` into what ruuter-internal clones, then restart ruuter-internal (it reads DSL only at startup) |
-| The Resql step failing with a connection error | **Resql was down or restarting** | Nothing, once Resql is back. This is **expected**: a Ruuter 500 is never retried (it may be a query still running), so a Resql restart fails that run, and the next tick recovers it |
+| `Received request for non existent DSL: content-external/…` (the chart's image, seen 2026-12-09), or nothing at all for the request (a local build, seen 2026-11-28) | **The flows are not deployed.** In Kubernetes ruuter-internal clones its DSL from `buerokratt/Common-Knowledge`; an exporter image deployed before the flows are in what it clones fails every run | Merge `DSL/Ruuter.internal/ckb/GET/content-external/` into what ruuter-internal clones, then restart ruuter-internal (it reads DSL only at startup) |
+| The Resql step failing with a connection error (`Error: getAgencies`, `Error: getWatermark`, …) | **Resql was down or restarting** | Nothing, once Resql is back. This is **expected**: a Ruuter 300 or 500 is never retried (it may be a query still running), so a Resql restart fails that run, and the next tick recovers it |
 | The Resql step failing with a timeout after 25 s | **A query is too slow** | See [Signs the ceiling is being hit](#signs-the-ceiling-is-being-hit) |
 | `DataBufferLimitException` | **A page outgrew the flow's `limit:`** | Should not happen within `EXPORT_PAGE_SIZE`'s 5,000 ceiling; check for unusually long rows, and lower `EXPORT_PAGE_SIZE` |
 
-That 500 is how a **locally built** Ruuter (Compose) answers a flow that does
-not exist. The **published** image the chart runs
-(`ghcr.io/buerokratt/ruuter:v2.2.1`) answers it 300 with an empty body instead
-(seen in minikube, 2026-11-28); neither ever answers 404. The exporter fails
-the run on the 300 at once, never retrying it, and says `HTTP 300: no such
-flow: are the content-external flows deployed in ruuter-internal?`: the first
-row's cause. The export timer's warning for `pipeline/content-export-status`
-names the same 300 or 500 the same way.
+The export timer's warnings for `pipeline/content-export` and
+`pipeline/content-export-status` get the same 300 or 500 for the same
+reasons; [Operating the export](#operating-the-export) lists the
+ruuter-internal log line for each of their causes.
 
 ## Signs the ceiling is being hit
 
@@ -891,13 +1004,14 @@ in `last_run`; if exports keep meeting it, move `trigger_content_reconcile`.
 | Field | Meaning | Action |
 |---|---|---|
 | `missing_documents` | In the manifest, absent from the destination | the manifest believes it is published, so no export, not even `--force`, re-sends it until its row moves (Gate 2). Re-clean the document in CKB. If many are missing, re-bootstrap. Reconcile does not repair this category |
-| `record_missing` | Chunks with no record (an F3 breach) | escalate: the publish order was violated |
+| `record_missing` | Chunks with no record (an F3 breach). On the object-store sink the record is on every chunk and chunk `00000` anchors it, so this means chunk `00000` is gone while later chunks remain (it also counts as a `chunk_gaps`) | escalate: the publish or delete order was violated |
 | `chunk_gaps` | An ordinal below the manifest's count is absent | as `missing_documents` |
 | `orphan_tail_documents` / `orphan_tail_chunks` | Chunks at or past the count | `--repair`, or `RECONCILE_REPAIR_ENABLED=true` |
 | `unrecorded_documents` | At the destination, not in the manifest (`full` scope only) | usually a run that died before its commit; the next export settles it. If it persists, investigate before deleting anything by hand |
 
 **Repair** removes orphaned tails only, at `full` scope, and only where the
-document's record states its own chunk count. The tail starts at the larger
+document's record states its own chunk count (object-store sink: the
+`chunk_count` on chunk `00000`). The tail starts at the larger
 of that count and the manifest's. Each delete is journalled first, and the
 journal is closed and mirrored, so the next export does not republish the
 repaired documents. `outcome=repaired` means nothing else drifted. Run one
@@ -938,6 +1052,166 @@ at the destination.** It is never scheduled and has no HTTP route.
    that did not finish.
 5. The manifest is kept, with no documents and no watermark. Re-enabling the
    export later republishes the agency in full.
+
+## Migrating an object-store destination to self-describing chunks
+
+**Object-store sink only (`CONTENT_SINK=object_store`, S3 or Azure Blob).
+The llm-module sink is unaffected and needs nothing.**
+
+Each object-store chunk blob now carries its document's whole record, and the
+sink no longer writes `documents/<id>/metadata.json`. This is because a blob
+indexer such as Azure AI Search reads one blob as one search document and
+cannot join two. A destination exported before this change still has:
+
+- chunk blobs **without** the record;
+- one `metadata.json` per document, which the indexer would index as a
+  document of its own.
+
+**The export migrates the destination itself. No operator step and no purge
+is needed.** The first run after deploying this version, scheduled or by
+hand, does it:
+
+1. Before Gate 1 it lists the agency's `documents/` for `metadata.json`
+   objects and logs
+   `run <id>: N document(s) are in the earlier layout ...; republishing them
+   and removing the metadata.json`. Gate 1 does not skip that run, even
+   though nothing changed in CKB.
+2. It republishes each of those documents in full, so every chunk carries
+   the record. They count in `content_changed_count` and in the report's
+   `legacy_layout_republished_count`.
+3. Before the manifest commit, it removes the `metadata.json` of every
+   document whose republish landed, plus any whose document is not in the
+   manifest at all. Expect
+   `earlier layout: N metadata.json removed, 0 document(s) left for the next
+   run` and `legacy_records_removed_count` = N.
+   A document whose republish did not land this run (it failed, or its row
+   is in review, or a guard held it) keeps its `metadata.json`, so a
+   document is never left with its record nowhere. The WARNING then names
+   it: `N document(s) left for the next run (waiting: <ids>; removal failed:
+   <ids>)`, and the report's `legacy_layout_waiting_count` (the run line's
+   `legacy_layout_waiting=`, and `/health`'s `last_run`) counts it.
+4. The run records what is left in
+   `$CONTENT_WORK_DIR/_layout/<agency>.pending`. Later runs read that
+   instead of listing. A document only waiting does not stop Gate 1 from
+   skipping a quiet tick: it is retried by the next run that walks, when its
+   row changes in CKB or a held-back document makes the run walk. A failed
+   removal does stop Gate 1, so it is retried next tick.
+5. Once nothing is left, the next run lists again, finds nothing and writes
+   `$CONTENT_WORK_DIR/_layout/<agency>.verified`. From then on a quiet tick
+   does not list the destination at all.
+
+`legacy_layout_waiting` above 0 for more than a day means a document cannot
+republish. Look its id up in CKB: a `source_file` stuck in `in_review`, or a
+dead-lettered document (see `dead_lettered=`). Its chunks stay without the
+record, and its `metadata.json` stays indexed, until it publishes.
+
+A failure in the listing or in a removal is a WARNING, never the run's
+failure, and the next run retries it. If a removal fails, the next run
+republishes those documents again before retrying, which costs time but
+nothing else. A blob store that cannot list (an S3 gateway without
+ListObjectsV2) cannot be checked, so the export does nothing there, logs a
+WARNING each run, and never writes the `.verified` marker. Purge and
+re-export it as in "Purging an agency" if it was exported before this change.
+
+To check, read one blob as in "First deployment (bootstrap)" step 3. It
+should have `source_url`, `source.page_title`, `agency_id` and `chunk_count`
+beside `text`. No `metadata.json` should be left under `documents/`.
+
+Azure AI Search: with the [indexer trigger](#azure-ai-search-indexer) on, the
+migrating run ran the indexer (`indexer_trigger=triggered`). Otherwise run it
+by hand, or let its schedule pick the changes up. Whether the documents the
+indexer built from `metadata.json` blobs leave the index depends on the data
+source's deletion detection: with native blob soft delete they go on the next
+indexer run. Without it, delete them by hand; their keys are whatever the
+indexer derived from those blob paths.
+
+From then on, a metadata-only change (a new page title) rewrites every chunk
+of that document. The run report counts each one in
+`metadata_full_repush_count`.
+
+## Manifest location (temporary)
+
+**Why.** The Azure AI Search indexer's data source is one folder of the
+container, `<CONTENT_EXTERNAL_PREFIX>/agencies/` (for example
+`content/agencies/`). It can't name the agency, because the agency_id doesn't
+exist until the agency is created in the backoffice. Anything in that folder
+that isn't a chunk blob gets indexed as a junk search document. So the
+manifest moved:
+
+| | Key |
+|---|---|
+| Before | `<prefix>/agencies/<agency_id>/manifest.json` |
+| Now | `<prefix>/_control/manifests/<agency_id>/manifest.json` |
+
+Only `documents/<id>/chunks/NNNNN.json` blobs remain under `agencies/`. The
+deletion journal mirrors were already under `_control/deletions/`. With an
+explicit `MANIFEST_STORE_BACKEND`, the same layout applies under
+`MANIFEST_STORE_PREFIX`.
+
+This is **temporary**. Once the Search resources are created together with
+the agency, the data source can name the agency's folder and the manifest
+moves back. That revert also deletes the migration fallback described below.
+
+**What happens on deploy (no ops step).** The first run for each agency
+finds no manifest at the new key. It then reads the old key, checks that
+manifest exactly as a normal load would, writes the same bytes to the new
+key, and deletes the old blob. Every run loads the manifest, `unchanged`
+runs included, so this happens on the very first tick. **So does any other
+operation that loads it, read-only ones included:** the first `reconcile`
+without `--repair`, `drain --dry-run`, or purge after the upgrade writes the
+new key and deletes the old one, under the run lock. If you need the old key
+untouched (to keep a rollback cheap), take the copy below before running
+anything. Logs:
+
+```
+manifest migrated from content/agencies/<id>/manifest.json to content/_control/manifests/<id>/manifest.json
+legacy manifest content/agencies/<id>/manifest.json deleted
+```
+
+- **An old manifest that can't be read** (corrupt, or for another agency)
+  fails the run as before and is left where it is. The move never turns a bad
+  manifest into a first run.
+- **If writing the new key fails,** the run fails and nothing moves. The next
+  tick retries.
+- **If deleting the old blob fails,** the run carries on (WARNING `legacy
+  manifest ... was not deleted`). The new key always wins, and every later
+  commit retries the delete. If the manifest store can't delete at all, the
+  WARNING says `cannot delete`: delete the old blob by hand.
+
+**After the first run, check:**
+
+```bash
+az storage blob list --account-name <account> --auth-mode login \
+  --container-name <container> --prefix content/agencies/ \
+  --query "[?!ends_with(name, '.json') || !contains(name, '/chunks/')].name" -o tsv
+```
+
+The query prints names under `agencies/` that aren't chunk blobs, so expect
+no output. `content/_control/manifests/<id>/manifest.json` should exist.
+
+**Azure AI Search.**
+
+- The data source's folder (`container.query`) must be
+  `<prefix>/agencies/`, never the container root or `<prefix>/`. The root or
+  `<prefix>/` would index `_control/`.
+- A `manifest.json` that was indexed before the move **stays in the index**
+  after its blob is deleted, unless the data source has a deletion-detection
+  policy (native blob soft delete). Delete that search document by hand, or
+  reset the indexer and run it again. The [indexer trigger](#azure-ai-search-indexer)
+  only runs the indexer; it never resets one.
+
+**Rolling back to an older build.** An older build reads only the old key.
+It would find no manifest there and refuse the run (F21: first run against a
+populated destination). Before rolling back, copy the manifest back for each
+agency:
+
+```bash
+az storage blob copy start --account-name <account> --auth-mode login \
+  --destination-container <container> \
+  --destination-blob content/agencies/<id>/manifest.json \
+  --source-container <container> \
+  --source-blob content/_control/manifests/<id>/manifest.json
+```
 
 ## llm-module cutover (L19–L25)
 

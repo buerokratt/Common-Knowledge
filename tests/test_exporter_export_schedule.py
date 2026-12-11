@@ -8,6 +8,7 @@ drive `step()` with a fake clock, so they assert exactly which calls reach
 CKB and when; the thread and the endpoints are covered at the end.
 """
 
+import itertools
 import time
 from pathlib import Path
 from collections.abc import Callable, Mapping
@@ -22,6 +23,7 @@ from exporter.services.export_schedule import (
     CONTENT_EXPORT_PATH,
     CONTENT_EXPORT_STATUS_PATH,
     DEFAULT_POLL_SECONDS,
+    NO_AGENCY,
     CkbCallError,
     ExportSchedule,
     RuuterScheduleClient,
@@ -31,6 +33,7 @@ from exporter_fakes import FakeCkb, patch_export_schedule
 HOUR = 3_600.0
 POLL = 300.0
 RETRY = 60.0
+TICK_RETRY = 30.0
 
 Answer = Mapping[str, object] | CkbCallError
 
@@ -58,6 +61,7 @@ def make(ckb: FakeCkb, clock: Clock) -> ExportSchedule:
         interval_seconds=HOUR,
         poll_seconds=POLL,
         retry_seconds=RETRY,
+        tick_retry_seconds=TICK_RETRY,
         clock=clock,
     )
 
@@ -509,21 +513,178 @@ def test_a_tick_skipped_as_llm_module_active_stops_the_timer() -> None:
 
 @pytest.mark.parametrize(
     ("answer", "result"),
-    [
-        (UNREADABLE, "toggle_unreadable"),
-        (CkbCallError("down"), "unreachable"),
-        ({"status": "busy"}, "busy"),
-    ],
+    [(UNREADABLE, "toggle_unreadable"), ({"status": "busy"}, "busy")],
 )
-def test_other_tick_results_keep_the_timer_running(answer: Answer, result: str) -> None:
+def test_settled_tick_results_wait_a_full_interval(answer: Answer, result: str) -> None:
+    """CKB answered: the timer keeps running and the next tick is an interval
+    away. Only a tick CKB did not answer is retried sooner."""
     ckb, clock = FakeCkb(sync_answer=TOGGLE_OFF, export_answer=answer), Clock()
     schedule = make(ckb, clock)
 
     settle(schedule)
     assert schedule.status().state == "active"
     assert schedule.status().last_tick_result == result
-    run_for(schedule, clock, HOUR)
+    assert schedule.status().consecutive_tick_failures == 0
+    run_for(schedule, clock, HOUR - 1)
+    assert ckb.export_calls == 1
+    run_for(schedule, clock, 1)
     assert ckb.export_calls == 2
+
+
+# --- a failed tick is retried ----------------------------------------------
+
+# What the chart's Ruuter image (v2.2.1) answered in minikube when the flow's
+# exportAgency step could not reach this not-yet-ready pod.
+STARTUP_FAILURE = CkbCallError("/pipeline/content-export: HTTP 300", status_code=300)
+
+
+def test_a_first_tick_that_fails_is_retried_within_a_minute() -> None:
+    """The bug: on Kubernetes the first tick fires before this pod is ready,
+    so CKB's POST back through the Service fails and so does the flow (HTTP
+    300 from the chart's Ruuter image, 500 from a local build).
+    The export must not wait an hour for that."""
+    ckb, clock = FakeCkb(sync_answer=TOGGLE_OFF, export_answer=STARTUP_FAILURE), Clock()
+    schedule = make(ckb, clock)
+
+    settle(schedule)
+    assert ckb.export_calls == 1
+    status = schedule.status()
+    # Ruuter answered, with a failed flow: not `unreachable`.
+    assert status.last_tick_result == "http_300"
+    assert status.consecutive_tick_failures == 1
+    assert status.next_tick_at is not None
+
+    ckb.export_answer = {"status": "started"}
+    run_for(schedule, clock, TICK_RETRY - 1)
+    assert ckb.export_calls == 1
+    run_for(schedule, clock, 1)
+    assert ckb.export_calls == 2
+    status = schedule.status()
+    assert status.last_tick_result == "started"
+    assert status.consecutive_tick_failures == 0
+
+    # The cadence is measured from the tick that was answered.
+    run_for(schedule, clock, HOUR - 1)
+    assert ckb.export_calls == 2
+    run_for(schedule, clock, 1)
+    assert ckb.export_calls == 3
+
+
+def test_a_tick_ruuter_does_not_answer_is_unreachable() -> None:
+    ckb = FakeCkb(
+        sync_answer=TOGGLE_OFF,
+        export_answer=CkbCallError("/pipeline/content-export: ConnectionError"),
+    )
+    schedule = make(ckb, Clock())
+
+    settle(schedule)
+
+    assert schedule.status().last_tick_result == "unreachable"
+    assert schedule.status().consecutive_tick_failures == 1
+
+
+def test_failed_ticks_back_off_up_to_the_interval() -> None:
+    ckb, clock = FakeCkb(sync_answer=TOGGLE_OFF, export_answer=STARTUP_FAILURE), Clock()
+    schedule = make(ckb, clock)
+    start = clock.now
+
+    ticks: list[float] = []
+    calls = 0
+    end = start + 4 * HOUR
+    while clock.now <= end:
+        wait = settle(schedule)
+        if ckb.export_calls != calls:
+            calls = ckb.export_calls
+            ticks.append(clock.now - start)
+        assert wait is not None
+        clock.now += wait
+
+    # 30, 60, 120, ... after each failure, then never more than the interval.
+    assert ticks[:8] == [0, 30, 90, 210, 450, 930, 1_890, 3_810]
+    gaps = [b - a for a, b in itertools.pairwise(ticks)]
+    assert max(gaps) == HOUR
+    assert schedule.status().state == "active"
+    assert schedule.status().consecutive_tick_failures == len(ticks)
+
+
+def test_each_failed_tick_logs_a_warning_and_recovery_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO", logger=_SCHEDULE_LOGGER)
+    ckb, clock = FakeCkb(sync_answer=TOGGLE_OFF, export_answer=STARTUP_FAILURE), Clock()
+    schedule = make(ckb, clock)
+    settle(schedule)
+    run_for(schedule, clock, TICK_RETRY)
+
+    warnings = [w for w in _warnings(caplog) if "tick failed" in w]
+    assert len(warnings) == 2
+    assert "(attempt 1)" in warnings[0]
+    assert "CKB's flow failed" in warnings[0]
+    assert "HTTP 300" in warnings[0]
+    assert "retrying in 30.0s" in warnings[0]
+    assert "(attempt 2)" in warnings[1]
+    assert "retrying in 60.0s" in warnings[1]
+
+    ckb.export_answer = {"status": "started"}
+    run_for(schedule, clock, 2 * TICK_RETRY)
+    assert any(
+        "tick: started after 2 failed attempts" in r.getMessage()
+        for r in caplog.records
+        if r.levelname == "INFO"
+    )
+
+
+class _StoppedDuringExport(FakeCkb):
+    """A CKB whose export call fails after `meanwhile` has run — as a
+    /schedule call made while the tick's HTTP request was in flight."""
+
+    def __init__(self, meanwhile: Callable[[], object], **kwargs: object) -> None:
+        super().__init__(**kwargs)  # pyright: ignore[reportArgumentType]
+        self.meanwhile: Callable[[], object] | None = meanwhile
+
+    def content_export(self) -> Mapping[str, object]:
+        if self.meanwhile is not None:
+            hook, self.meanwhile = self.meanwhile, None
+            hook()
+        return super().content_export()
+
+
+def test_a_failed_tick_never_undoes_a_stop_made_while_it_was_asked() -> None:
+    clock = Clock()
+    schedule: ExportSchedule | None = None
+
+    def stop() -> None:
+        assert schedule is not None
+        schedule.deactivate("ckb_sync")
+
+    ckb = _StoppedDuringExport(
+        meanwhile=stop, sync_answer=TOGGLE_ON, export_answer=STARTUP_FAILURE
+    )
+    schedule = make(ckb, clock)
+    schedule.activate("ckb_sync")
+
+    settle(schedule)
+    status = schedule.status()
+    assert status.state == "inactive"
+    assert status.consecutive_tick_failures == 0
+    assert status.next_tick_at is None
+    run_for(schedule, clock, 4 * HOUR)
+    assert ckb.export_calls == 1
+
+
+def test_a_reactivation_starts_a_fresh_retry_sequence() -> None:
+    ckb, clock = FakeCkb(sync_answer=TOGGLE_OFF, export_answer=STARTUP_FAILURE), Clock()
+    schedule = make(ckb, clock)
+    settle(schedule)
+    run_for(schedule, clock, TICK_RETRY)
+    assert schedule.status().consecutive_tick_failures == 2
+
+    schedule.deactivate("ckb_sync")
+    assert schedule.status().consecutive_tick_failures == 0
+    schedule.activate("ckb_sync")
+    settle(schedule)
+    assert schedule.status().consecutive_tick_failures == 1
+    assert ckb.export_calls == 3
 
 
 @pytest.mark.parametrize(
@@ -532,8 +693,9 @@ def test_other_tick_results_keep_the_timer_running(answer: Answer, result: str) 
         {"interval_seconds": 0},
         {"interval_seconds": HOUR, "poll_seconds": 0},
         {"interval_seconds": HOUR, "retry_seconds": 0},
+        {"interval_seconds": HOUR, "tick_retry_seconds": 0},
     ],
-    ids=["interval", "poll", "retry"],
+    ids=["interval", "poll", "retry", "tick_retry"],
 )
 def test_the_interval_poll_and_retry_must_be_positive(
     kwargs: dict[str, float],
@@ -593,6 +755,44 @@ def test_the_client_accepts_an_unwrapped_answer(
     assert client.content_export() == {"status": "started"}
 
 
+@pytest.mark.parametrize("body", [{"response": []}, []], ids=["wrapped", "bare"])
+def test_the_flows_empty_agency_list_is_a_settled_no_agency_skip(
+    monkeypatch: pytest.MonkeyPatch, body: object
+) -> None:
+    """content-export.yml's returnEmpty answers the agency list itself, `[]`,
+    when CKB has no agency yet. That is CKB's answer, not a failure: the
+    timer must not retry it every 30 s."""
+    monkeypatch.setattr(
+        "exporter.services.export_schedule.requests.get",
+        lambda url, timeout: _Response(body),
+    )
+    client = RuuterScheduleClient("http://ruuter-internal:8089")
+    assert client.content_export() == {"status": "skipped", "reason": NO_AGENCY}
+
+    ckb, clock = (
+        FakeCkb(sync_answer=TOGGLE_OFF, export_answer=dict(client.content_export())),
+        Clock(),
+    )
+    schedule = make(ckb, clock)
+    settle(schedule)
+    assert schedule.status().last_tick_result == NO_AGENCY
+    assert schedule.status().consecutive_tick_failures == 0
+    assert schedule.status().state == "active"
+    run_for(schedule, clock, HOUR - 1)
+    assert ckb.export_calls == 1
+
+
+def test_the_status_flow_still_refuses_a_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "exporter.services.export_schedule.requests.get",
+        lambda url, timeout: _Response([]),
+    )
+    with pytest.raises(CkbCallError):
+        RuuterScheduleClient("http://ruuter-internal:8089").content_export_status()
+
+
 @pytest.mark.parametrize(
     "response",
     [_Response({}, status=500), _Response(["not", "an", "object"])],
@@ -610,16 +810,23 @@ def test_the_client_raises_ckb_call_error(
 
 
 @pytest.mark.parametrize(
-    ("status", "hint"),
-    [(300, "flows deployed"), (500, "flows not deployed"), (204, "")],
+    ("status", "hints"),
+    [
+        (300, ("a step of the flow failed", "flows are not deployed")),
+        (500, ("a step of the flow failed", "flows are not deployed")),
+        (204, ()),
+    ],
 )
 def test_the_client_names_the_status_and_its_likely_cause(
-    monkeypatch: pytest.MonkeyPatch, status: int, hint: str
+    monkeypatch: pytest.MonkeyPatch, status: int, hints: tuple[str, ...]
 ) -> None:
-    """A path with no flow behind it is 300 (published Ruuter image) or 500
-    (a local build), both with an empty body; raise_for_status would let the
-    300 through. The warning names the status and where to look, never a
-    JSON decode error, and never the URL."""
+    """Ruuter answers a flow that is not deployed and a flow whose step
+    failed with the same status: 300 from the published image the chart
+    runs (seen in minikube for content-external not yet reachable at a pod's
+    start, and for resql-ckb down), 500 from a local build. raise_for_status
+    would let the 300 through. The warning names the status and every
+    likely cause, never "no such flow" alone, never a JSON decode error, and
+    never the URL."""
     monkeypatch.setattr(
         "exporter.services.export_schedule.requests.get",
         lambda url, timeout: _Response(None, status=status),
@@ -628,7 +835,9 @@ def test_the_client_names_the_status_and_its_likely_cause(
         RuuterScheduleClient("http://ruuter-internal:8089").content_export_status()
     message = str(excinfo.value)
     assert message.startswith(f"/pipeline/content-export-status: HTTP {status}")
-    assert hint in message
+    for hint in hints:
+        assert hint in message
+    assert "no such flow" not in message
     assert "JSONDecodeError" not in message
     assert "ruuter-internal:8089" not in message
 
@@ -712,6 +921,8 @@ def test_the_schedule_endpoints_switch_the_timer(
         assert health["interval_seconds"] == HOUR
         assert health["poll_interval_seconds"] == DEFAULT_POLL_SECONDS
         assert health["last_tick_result"] == "started"
+        assert health["consecutive_tick_failures"] == 0
+        assert health["next_tick_at"] is None  # inactive: nothing is due
     assert ckb.export_calls == 1
 
 

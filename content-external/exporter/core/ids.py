@@ -22,9 +22,9 @@ import hashlib
 from exporter.core.constants import (
     CHUNKER_VERSION,
     DOCUMENT_CHUNK_BLOB_KEY_TEMPLATE,
-    DOCUMENT_METADATA_BLOB_KEY_TEMPLATE,
     ID_NAMESPACE,
     ID_VERSION,
+    LEGACY_MANIFEST_BLOB_KEY_TEMPLATE,
     MANIFEST_BLOB_KEY_TEMPLATE,
     MAX_CHUNK_ORDINAL,
     NORMALISER_VERSION,
@@ -171,14 +171,13 @@ def manifest_key(prefix: str, agency_id: str) -> str:
     )
 
 
-def document_metadata_key(prefix: str, agency_id: str, document_id: str) -> str:
-    """metadata.json sits beside chunks/, not inside it, so the metadata-only
-    publish path and the chunk-publish path own disjoint key spaces and
-    either can be replayed alone."""
-    return DOCUMENT_METADATA_BLOB_KEY_TEMPLATE.format(
-        prefix=validate_prefix(prefix),
-        agency_id=_segment("agency_id", agency_id),
-        document_id=_segment("document_id", document_id),
+def legacy_manifest_key(prefix: str, agency_id: str) -> str:
+    """Where builds before the manifest moved out of agencies/ wrote it.
+
+    TEMPORARY: read only by ManifestStore's migration fallback, and removed
+    with it (see LEGACY_MANIFEST_BLOB_KEY_TEMPLATE)."""
+    return LEGACY_MANIFEST_BLOB_KEY_TEMPLATE.format(
+        prefix=validate_prefix(prefix), agency_id=_segment("agency_id", agency_id)
     )
 
 

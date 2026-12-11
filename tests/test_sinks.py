@@ -108,12 +108,15 @@ def _deleted_keys(store: InMemoryStore) -> list[str]:
 # --------------------------------------------------------------------------
 
 
-def test_sink_capabilities_declares_exactly_the_d0_fields_plus_two() -> None:
+def test_sink_capabilities_declares_exactly_the_d0_fields_plus_three() -> None:
     """Widening the capability set is a parity-matrix change and must be a
     visible act, not a quiet field addition. F16 added max_concurrency: the
     destination states how many documents it takes in parallel. L18 added
     rechunk_requires_ack: a destination that re-embeds what it receives says
-    so, and a re-chunk then needs an operator's --accept-rechunk."""
+    so, and a re-chunk then needs an operator's --accept-rechunk.
+    record_in_chunks: a destination with no record object of its own (every
+    chunk carries it, for a blob indexer that cannot join) says so, and a
+    document with no chunks is then expected to leave nothing behind."""
     assert [f.name for f in dataclasses.fields(SinkCapabilities)] == [
         "can_list",
         "can_read_back",
@@ -123,6 +126,7 @@ def test_sink_capabilities_declares_exactly_the_d0_fields_plus_two() -> None:
         "supports_agency_scoped_delete",
         "max_concurrency",
         "rechunk_requires_ack",
+        "record_in_chunks",
     ]
 
 

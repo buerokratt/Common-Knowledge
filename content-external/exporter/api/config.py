@@ -29,8 +29,9 @@ block documents `MANIFEST_STORE_PREFIX=content-manifests`, which reads like a
 default that always applies. If resolution merged field-by-field, an
 object-store deployment that set nothing would write its manifest under
 `content-manifests/...` instead of under CONTENT_EXTERNAL_PREFIX — and
-verification 20 requires that such a deployment write to the pre-change key
-*byte-identically*, gaining no configuration at all. So `content-manifests` is
+verification 20 requires that such a deployment keep its manifest beside its
+own content (`{CONTENT_EXTERNAL_PREFIX}/_control/manifests/...`, written
+byte-identically), gaining no configuration at all. So `content-manifests` is
 the recommended value for an llm_module deployment (which must set the backend
 explicitly anyway), never a default that silently relocates an object-store
 deployment's manifest.
@@ -39,6 +40,7 @@ deployment's manifest.
 import logging
 import os
 import posixpath
+import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -71,6 +73,7 @@ from exporter.services.ckb_ruuter import (
     MIN_QUERY_TIMEOUT_SECONDS,
 )
 from exporter.services.locking import probe_lockable, warn_if_locking_is_unreliable
+from exporter.services.search_indexer import SearchIndexerSecrets
 from exporter.sinks.base import CredentialUnavailableError
 from exporter.sinks.llm_module_contract import AGREED_TERMS, validate_collection
 from exporter.stores.base import StoreError
@@ -138,7 +141,12 @@ _SECRET_NAME_PARTS = (
 # annotation (see _is_secret_field), so it cannot be used to unhide a real
 # credential — and a test asserts that interlock holds.
 _ADDRESS_NOT_CREDENTIAL = frozenset(
-    {"vault_token_path", "vault_secret_path", "llm_module_vault_secret_path"}
+    {
+        "vault_token_path",
+        "vault_secret_path",
+        "llm_module_vault_secret_path",
+        "azure_search_vault_secret_path",
+    }
 )
 
 
@@ -197,25 +205,19 @@ def _read_vault_agent_token(token_path: str) -> str:
     return token
 
 
-def fetch_llm_module_token(
+def _read_vault_kv_secret(
     settings: "Settings",
+    path: str,
     *,
-    policy: BackoffPolicy = VAULT_READ_POLICY,
-    sleep: Callable[[float], None] = time.sleep,
-) -> str:
-    """The llm-module bearer credential, read from Vault now (L11, H4).
+    policy: BackoffPolicy,
+    sleep: Callable[[float], None],
+) -> dict[str, object]:
+    """One KV v2 secret's data, read from Vault now through the agent token.
 
-    Called for every operation the llm-module sink performs and never
-    cached, as cleaning/api/config.py does per task, so a credential Vault
-    Agent rotates is picked up without a restart. A transient Vault failure
-    is retried with backoff (VAULT_READ_POLICY); a placeholder is refused
-    loudly rather than sent. Every failure is a CredentialUnavailableError
-    whose message names the check that failed and never carries the token or
-    the Vault response, so the sink logs it as it stands.
+    Retried with backoff; every failure is a CredentialUnavailableError whose
+    message names the check that failed and never carries the token or the
+    Vault response.
     """
-    path = settings.llm_module_vault_secret_path.strip("/")
-    if not path:
-        raise CredentialUnavailableError("LLM_MODULE_VAULT_SECRET_PATH is not set")
     agent_token = _read_vault_agent_token(settings.vault_token_path)
     # /v1/secret/data/ is Vault's KV v2 API path for the `secret` mount, as in
     # cleaning/api/config.py; the address itself is CKB_VAULT.
@@ -255,7 +257,32 @@ def fetch_llm_module_token(
         raise CredentialUnavailableError(
             f"Vault secret {path} has an unexpected shape"
         ) from None
-    raw = data.get(LLM_MODULE_TOKEN_KEY) if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        raise CredentialUnavailableError(f"Vault secret {path} has an unexpected shape")
+    return {str(key): value for key, value in data.items()}
+
+
+def fetch_llm_module_token(
+    settings: "Settings",
+    *,
+    policy: BackoffPolicy = VAULT_READ_POLICY,
+    sleep: Callable[[float], None] = time.sleep,
+) -> str:
+    """The llm-module bearer credential, read from Vault now (L11, H4).
+
+    Called for every operation the llm-module sink performs and never
+    cached, as cleaning/api/config.py does per task, so a credential Vault
+    Agent rotates is picked up without a restart. A transient Vault failure
+    is retried with backoff (VAULT_READ_POLICY); a placeholder is refused
+    loudly rather than sent. Every failure is a CredentialUnavailableError
+    whose message names the check that failed and never carries the token or
+    the Vault response, so the sink logs it as it stands.
+    """
+    path = settings.llm_module_vault_secret_path.strip("/")
+    if not path:
+        raise CredentialUnavailableError("LLM_MODULE_VAULT_SECRET_PATH is not set")
+    data = _read_vault_kv_secret(settings, path, policy=policy, sleep=sleep)
+    raw = data.get(LLM_MODULE_TOKEN_KEY)
     if not isinstance(raw, str) or not raw.strip():
         raise CredentialUnavailableError(
             f"Vault secret {path} has no {LLM_MODULE_TOKEN_KEY!r} value"
@@ -266,6 +293,71 @@ def fetch_llm_module_token(
             f"({_VAULT_PLACEHOLDER}); store the real llm-module credential"
         )
     return raw.strip()
+
+
+# The Azure AI Search indexer's Vault secret: which service, which indexer,
+# and the admin key that may run it (a query key cannot).
+AZURE_SEARCH_SECRET_KEYS = ("service_name", "indexer_name", "admin_key")
+
+# Azure's rule for a search service name: 2-60 lowercase letters, digits and
+# dashes, starting and ending with a letter or digit. It becomes a hostname
+# label, so anything else must never reach a URL.
+_AZURE_SEARCH_SERVICE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,58}[a-z0-9]")
+
+# Azure's rule for an indexer name: letters, digits, dashes and underscores,
+# starting with a letter or digit, at most 128 characters. It is a path
+# segment, quoted anyway; this keeps a typo from becoming a 404 every run.
+_AZURE_SEARCH_INDEXER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+
+
+def fetch_search_indexer_secrets(
+    settings: "Settings",
+    *,
+    policy: BackoffPolicy = VAULT_READ_POLICY,
+    sleep: Callable[[float], None] = time.sleep,
+) -> SearchIndexerSecrets:
+    """The Azure AI Search indexer's name, service and admin key, read from
+    Vault now.
+
+    Fresh on every call and never cached, as fetch_llm_module_token is, so a
+    rotated admin key is picked up without a restart. Every failure is a
+    CredentialUnavailableError whose message names the check that failed and
+    never carries the key or the Vault response.
+    """
+    path = settings.azure_search_vault_secret_path.strip("/")
+    if not path:
+        raise CredentialUnavailableError("AZURE_SEARCH_VAULT_SECRET_PATH is not set")
+    data = _read_vault_kv_secret(settings, path, policy=policy, sleep=sleep)
+    fields: dict[str, str] = {}
+    for name in AZURE_SEARCH_SECRET_KEYS:
+        raw = data.get(name)
+        if not isinstance(raw, str) or not raw.strip():
+            raise CredentialUnavailableError(
+                f"Vault secret {path} has no {name!r} value"
+            )
+        if _VAULT_PLACEHOLDER in raw:
+            raise CredentialUnavailableError(
+                f"Vault secret {path} still holds a placeholder in {name!r} "
+                f"({_VAULT_PLACEHOLDER}); store the real Azure AI Search values"
+            )
+        fields[name] = raw.strip()
+    if not _AZURE_SEARCH_SERVICE_NAME.fullmatch(fields["service_name"]):
+        raise CredentialUnavailableError(
+            f"Vault secret {path} has an invalid 'service_name': it must be "
+            "2-60 lowercase letters, digits or dashes, starting and ending "
+            "with a letter or digit (the name only, not the URL)"
+        )
+    if not _AZURE_SEARCH_INDEXER_NAME.fullmatch(fields["indexer_name"]):
+        raise CredentialUnavailableError(
+            f"Vault secret {path} has an invalid 'indexer_name': it must be at "
+            "most 128 letters, digits, dashes or underscores, starting with a "
+            "letter or digit"
+        )
+    return SearchIndexerSecrets(
+        service_name=fields["service_name"],
+        indexer_name=fields["indexer_name"],
+        admin_key=SecretStr(fields["admin_key"]),
+    )
 
 
 def normalise_container_path(raw: str, *, variable: str) -> str:
@@ -535,6 +627,17 @@ class Settings(BaseSettings):
     vault_token_path: str = "/agent/out/token"
     vault_secret_path: str = ""
     azure_storage_container: str = ""
+
+    # --- the Azure AI Search indexer ---------------------------------------
+    # Set, a run that changed the Azure container asks the indexer over it to
+    # run (services/search_indexer.py). Empty, the feature is off. The secret
+    # at this Vault path holds service_name, indexer_name and admin_key; the
+    # address is AZURE_SEARCH_ENDPOINT, from constants.ini, a template whose
+    # {service_name} is filled from the secret. No default for either: an
+    # endpoint is deployment configuration, never code, and the repo's
+    # constants.ini ships it empty (Helm: contentExternal.azure.searchEndpoint).
+    azure_search_vault_secret_path: str = ""
+    azure_search_endpoint: str = ""
 
     @field_validator("content_work_dir")
     @classmethod
@@ -842,6 +945,35 @@ class Settings(BaseSettings):
                 raise ValueError(refusal)
         return self
 
+    @model_validator(mode="after")
+    def _check_search_indexer_destination(self) -> "Settings":
+        """The indexer trigger needs an Azure Blob destination.
+
+        An Azure AI Search blob indexer reads an Azure container and nothing
+        else, so with any other destination the trigger would run an indexer
+        over content this service never writes.
+        """
+        if not self.search_indexer_enabled:
+            return self
+        if (
+            self.content_sink != "object_store"
+            or self.content_external_store_backend != "azure_blob"
+        ):
+            raise ValueError(
+                "AZURE_SEARCH_VAULT_SECRET_PATH is set, but the destination is "
+                f"CONTENT_SINK={self.content_sink} with "
+                f"CONTENT_EXTERNAL_STORE_BACKEND={self.content_external_store_backend}."
+                " The Azure AI Search indexer trigger needs CONTENT_SINK="
+                "object_store and CONTENT_EXTERNAL_STORE_BACKEND=azure_blob: the "
+                "indexer reads the Azure container. Unset it otherwise."
+            )
+        return self
+
+    @property
+    def search_indexer_enabled(self) -> bool:
+        """Whether a run that changed the container triggers the indexer."""
+        return bool(self.azure_search_vault_secret_path.strip("/ "))
+
     @property
     def resolved_chunk_profile(self) -> ChunkProfile:
         """The geometry CHUNK_PROFILE names. The one place a name becomes
@@ -889,11 +1021,13 @@ class Settings(BaseSettings):
     @property
     def vault_is_required(self) -> bool:
         """Whether this configuration reads Vault: an Azure Blob store (the
-        destination or the manifest store) or the llm-module sink's token."""
+        destination or the manifest store), the llm-module sink's token, or
+        the Azure AI Search indexer's key."""
         return (
             self.content_external_store_backend == "azure_blob"
             or self.manifest_store_backend == "azure_blob"
             or self.content_sink == "llm_module"
+            or self.search_indexer_enabled
         )
 
     @property
@@ -966,9 +1100,16 @@ def load_settings(constants_files: Sequence[Path] | None = None) -> Settings:
     return settings
 
 
-def _endpoint_problem(name: str, value: str) -> str | None:
+def _endpoint_problem(name: str, value: str, *, https_only: bool = False) -> str | None:
     if not value.strip():
         return f"{name} is empty"
+    if https_only and not value.startswith("https://"):
+        # This endpoint is sent an admin credential in a header: a mistyped
+        # http:// would send it in the clear before the server could refuse.
+        return (
+            f"{name} must be an https:// URL (it is sent an admin key), got "
+            f"{sanitize_sensitive_text(value)!r}"
+        )
     if not value.startswith(("http://", "https://")):
         return (
             f"{name} must be an http(s):// URL, got {sanitize_sensitive_text(value)!r}"
@@ -982,11 +1123,21 @@ def assert_endpoints_configured(settings: Settings) -> None:
     No endpoint has a default in code, so an empty one means constants.ini
     was not mounted, or does not define it. CKB_RUUTER_INTERNAL is always
     needed: it is the only way this service reaches CKB. CKB_VAULT only when
-    something reads Vault (Settings.vault_is_required).
+    something reads Vault (Settings.vault_is_required), and
+    AZURE_SEARCH_ENDPOINT only when the indexer trigger is on, and then only
+    over https, because it is sent the search service's admin key.
     """
     problems = [_endpoint_problem("CKB_RUUTER_INTERNAL", settings.ckb_ruuter_internal)]
     if settings.vault_is_required:
         problems.append(_endpoint_problem("CKB_VAULT", settings.ckb_vault))
+    if settings.search_indexer_enabled:
+        problems.append(
+            _endpoint_problem(
+                "AZURE_SEARCH_ENDPOINT",
+                settings.azure_search_endpoint,
+                https_only=True,
+            )
+        )
     found = [problem for problem in problems if problem]
     if found:
         raise ConfigurationError(

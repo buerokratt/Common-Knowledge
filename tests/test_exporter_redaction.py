@@ -21,7 +21,6 @@ from pathlib import Path
 import pytest
 
 from exporter.api.config import Settings
-from exporter.core.ids import document_metadata_key
 from exporter.core.redaction import sanitize_sensitive_text
 from exporter.run_sync import main
 from exporter_fakes import (
@@ -67,10 +66,11 @@ def test_no_document_text_escapes_any_side_channel(
         source.put(make_row(document_id), body(30), sidecar=sidecar(document_id))
     destination = InMemoryStore()
     manifest_client = InMemoryStore()
+    sink = RecordingSink(store=destination)
     patch_wiring(
         monkeypatch,
         source=source,
-        sink=RecordingSink(store=destination),
+        sink=sink,
         manifest_client=manifest_client,
         checkpoint_every=1,  # first-run checkpoints are a channel too
     )
@@ -92,7 +92,7 @@ def test_no_document_text_escapes_any_side_channel(
         move("d2", "2026-10-02T09:00:00Z", is_deleted=True)  # a document delete
         codes.append(run("r2"))
         # The destination refuses d3's record: a per-document failure.
-        destination.fail_keys.add(document_metadata_key("content", AGENCY, "d3"))
+        destination.fail_keys.add(sink._metadata_key("d3"))  # noqa: SLF001
         move("d3", "2026-10-03T09:00:00Z", body(25))
         codes.append(run("r3"))
         destination.fail_keys.clear()

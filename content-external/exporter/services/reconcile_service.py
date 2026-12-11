@@ -30,6 +30,12 @@ breach), `chunk_gaps` (an ordinal below the manifest's count is absent),
 `orphan_tail_*` (ordinals at or past the count), `unrecorded_documents`
 (at the destination, not in the manifest; full scope only).
 
+On a sink whose record lives in its chunks (`record_in_chunks`, the
+object-store sink), "the record" is chunk 00000: `record_missing` means that
+chunk is gone while later ones remain, and a document the manifest lists with
+no chunks is expected to have nothing at the destination, so it is not
+`missing_documents`.
+
 THE TAIL RULE (J5), AND WHY IT TAKES THE LARGER COUNT. A tail is every
 ordinal >= max(the chunk_count the destination's own record declares, the
 manifest's chunk_count). The record is written before its chunks (F3), so its
@@ -74,6 +80,7 @@ from exporter.services.operations import (
     run_operation,
 )
 from exporter.services.run_state import utc_now_iso
+from exporter.services.search_indexer import IndexerTrigger
 from exporter.sinks.base import ContentSink, DocumentProbe
 
 __all__ = ["DRIFT_CATEGORIES", "NoManifestToReconcileError", "Reconciler"]
@@ -92,6 +99,15 @@ DRIFT_CATEGORIES = (
 class NoManifestToReconcileError(RuntimeError):
     """No committed manifest: there is nothing to compare the destination
     with, and a missing manifest is never read as an empty one."""
+
+
+def _reconcile_changed(report: ReconcileReport) -> bool:
+    """Whether the search index has something to catch up on: an orphaned
+    tail removed, or a repair that failed and may have removed some first.
+    A reconcile without --repair only reads."""
+    if report.outcome == "failed":
+        return report.repair
+    return report.tails_repaired > 0
 
 
 @dataclass
@@ -122,6 +138,7 @@ class Reconciler:
         work_dir: Path,
         state: OperationStateStore | None = None,
         clock: Callable[[], str] = utc_now_iso,
+        indexer: IndexerTrigger | None = None,
     ) -> None:
         if manifests.sink_id != sink.sink_id:
             raise ValueError(
@@ -132,6 +149,7 @@ class Reconciler:
         self._work_dir = work_dir
         self._state = state
         self._clock = clock
+        self._indexer = indexer
 
     @property
     def agency_id(self) -> str:
@@ -161,6 +179,8 @@ class Reconciler:
             on_busy=lambda: report("busy"),
             on_error=lambda exc: report("failed", error_type=type(exc).__name__),
             state=self._state,
+            indexer=self._indexer,
+            changed=_reconcile_changed,
         )
 
     def _reconcile(
@@ -195,7 +215,12 @@ class Reconciler:
             )
             return report("unverifiable", scope="none", **claimed)
 
-        drift = _compare(manifest, probes, full=scope == "full")
+        drift = _compare(
+            manifest,
+            probes,
+            full=scope == "full",
+            record_in_chunks=capabilities.record_in_chunks,
+        )
         fields = {**claimed, **_drift_fields(scope, probes, drift)}
         if drift.total() == 0:
             # `clean` means the whole destination was compared. Read-backs
@@ -298,13 +323,21 @@ def _drift_fields(
 
 
 def _compare(
-    manifest: Manifest, probes: Mapping[str, DocumentProbe], *, full: bool
+    manifest: Manifest,
+    probes: Mapping[str, DocumentProbe],
+    *,
+    full: bool,
+    record_in_chunks: bool = False,
 ) -> _Drift:
     drift = _Drift()
     for document_id, entry in sorted(manifest.documents.items()):
         probe = probes.get(document_id)
         if probe is None:
-            drift.add("missing_documents", document_id)
+            # On a sink whose record lives in its chunks, a document with no
+            # chunks has nothing at the destination, and that is its whole
+            # published state.
+            if not (record_in_chunks and entry.chunk_count == 0):
+                drift.add("missing_documents", document_id)
             continue
         if not probe.record_present:
             drift.add("record_missing", document_id)

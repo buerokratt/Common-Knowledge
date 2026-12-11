@@ -61,16 +61,18 @@ it — see the note in the table below.
 |---|---|---|
 | `CONTENT_WORK_DIR` | **yes — no default** | Path to this service's own working volume — holds the run lock, the deletion journal, the last-run record and the dead-letter record (`_dead_letter/`). Must never be under a `scrapped-data` tree (rule 1), asserted at startup against both the configured value and its resolved real path. There is deliberately no fallback: one would let a deployment that forgot this variable write to a path that is not the mounted volume and keep running. Compose and the chart both set `/var/lib/content-external` |
 | `CKB_RUUTER_INTERNAL` | **yes**, from `constants.ini` (no default in code) | CKB's internal Ruuter, project layer included (`http://ruuter-internal:8089/ckb`). The only way this service reaches CKB's database: the export timer calls `/pipeline/content-export` on each tick and `/pipeline/content-export-status` at startup and every poll ([Schedule](#schedule)), and every read goes through the `content-external/*` flows ([Reading CKB](#reading-ckb-through-ruuter-internal)). Startup refuses without it. Compose and the chart mount `constants.ini` at `/app/constants.ini`; an environment variable of the same name overrides it |
-| `CKB_VAULT` | from `constants.ini` (no default in code); required for an Azure destination, an Azure manifest store, or `llm_module` | Vault's address, as for cleaning. Startup refuses a configuration that reads Vault without it. Compose sets it from the root `.env`'s `CKB_VAULT_ADDR`, default `http://ckb-vault:8200`: a unique alias of CKB's Vault, because another stack on `bykstack` may also run a `vault` service. Set `CKB_VAULT_ADDR` only to point at a different Vault. Outside compose (e.g. the Helm chart), `constants.ini`'s `http://vault:8200` applies |
+| `CKB_VAULT` | from `constants.ini` (no default in code); required for an Azure destination, an Azure manifest store, `llm_module`, or the indexer trigger | Vault's address, as for cleaning. Startup refuses a configuration that reads Vault without it. Compose sets it from the root `.env`'s `CKB_VAULT_ADDR`, default `http://ckb-vault:8200`: a unique alias of CKB's Vault, because another stack on `bykstack` may also run a `vault` service. Set `CKB_VAULT_ADDR` only to point at a different Vault. Outside compose (e.g. the Helm chart), `constants.ini`'s `http://vault:8200` applies |
 | `VAULT_TOKEN_PATH` / `VAULT_SECRET_PATH` | `VAULT_SECRET_PATH` required for an Azure destination or explicit Azure manifest store | Vault Agent sidecar (`vault-agent-content`); one agent token serves both the llm-module credential (`LLM_MODULE_VAULT_SECRET_PATH`) and the Azure credential, each read afresh on every use. `VAULT_SECRET_PATH` has no default; the Azure secret path is `blob/connections/azure_blob/content` |
 | `CONTENT_SINK` | no (default `object_store`) | `object_store` \| `llm_module` — resolved once, in one factory, at run start |
-| `EXPORT_PAGE_SIZE` | no (default `1000`, `1`–`5000`) | Documents per keyset page. Startup refuses more than 5,000 (`MAX_EXPORT_PAGE_SIZE` in `exporter/services/ckb_ruuter.py`): the `content-external/export-documents` flow buffers at most 8 MB of a page (its `limit:`), and a larger page would fail every run with HTTP 500. To go higher, raise the flow's `limit:` and that constant together. Enumeration still returns the complete list or fails. The default comes from the 50k comparison of 1,000 / 5,000 / 20,000 in [RUNBOOK.md](RUNBOOK.md#with-pagination--measured-2026-10-21). |
+| `EXPORT_PAGE_SIZE` | no (default `1000`, `1`–`5000`) | Documents per keyset page. Startup refuses more than 5,000 (`MAX_EXPORT_PAGE_SIZE` in `exporter/services/ckb_ruuter.py`): the `content-external/export-documents` flow buffers at most 8 MB of a page (its `limit:`), and a larger page would fail every run with HTTP 300 (the Ruuter image the chart runs) or 500 (a locally built one). To go higher, raise the flow's `limit:` and that constant together. Enumeration still returns the complete list or fails. The default comes from the 50k comparison of 1,000 / 5,000 / 20,000 in [RUNBOOK.md](RUNBOOK.md#with-pagination--measured-2026-10-21). |
 | `CKB_QUERY_TIMEOUT` | no (default `35`, seconds, at least `30`) | Read timeout for the watermark and every document page. Startup refuses less than 30 s: it must exceed the flows' 25 s step `timeout:` (`EXPORT_FLOW_TIMEOUT_SECONDS`), so Ruuter answers first. A timed-out query keeps running in Postgres, so lower `EXPORT_PAGE_SIZE` rather than raising either — see [RUNBOOK.md](RUNBOOK.md#signs-the-ceiling-is-being-hit). For the same reason neither a read timeout nor a Ruuter 500 is retried, while connection errors, 429, 502, 503 and 504 are (F8) |
 | `EXPORT_SCHEDULE_INTERVAL_SECONDS` | no (default `3600`, at least `60`) | Seconds between scheduled exports while the chatbot's LLM module toggle is OFF. The first fires as soon as the toggle is seen OFF ([Schedule](#schedule)) |
 | `EXPORT_SCHEDULE_POLL_SECONDS` | no (default `300`, at least `60`) | Seconds between reads of the toggle. The longest a switch takes to start or stop exports; each read is one query on the chatbot database ([Schedule](#schedule)) |
 | `CKB_S3_CONNECT_TIMEOUT` / `CKB_S3_READ_TIMEOUT` | no (defaults `5` / `60`, seconds, greater than `0`) | Timeouts for each attempt to read from CKB's own bucket. Throttles, 5xx, connection errors and timeouts are retried by botocore's standard mode, up to 3 attempts in all (F8); a read that still fails fails the run, and the next tick is the retry |
 | `CHUNK_PROFILE` | required for `llm_module`; optional for `object_store` (default `azure_native`) | Chunk geometry preset: `azure_native` (target 1200 / overlap 200 / min 200 / max 2000 chars) or `compact` (450 / 80 / 120 / 700). Overlap is capped at min − 1 so no chunk can fall wholly inside the one before it, which makes `azure_native`'s effective overlap 199. Pinned per deployment alongside the sink, because whoever embeds the chunks decides what fits: on `llm_module` a chunk over the embedder's token budget is silently truncated. An unknown name is refused at startup. Changing it re-chunks the whole corpus on the next run via the chunker fingerprint — and on `llm_module` re-embeds it, so do it as an announced, operator-driven run. A new preset is a reviewed row in `exporter/core/constants.py`, never four separate settings |
 | `CONTENT_EXTERNAL_STORE_BACKEND` | no (default `s3`) | `s3` \| `azure_blob` — backend beneath the `object_store` sink |
+| `AZURE_SEARCH_VAULT_SECRET_PATH` | no (default empty: off) | Switches on the [Azure AI Search indexer trigger](#azure-ai-search-indexer). Names the Vault KV v2 secret holding `service_name`, `indexer_name` and `admin_key` (compose and `vault/init.sh`: `content-external/azure_search`), read through `VAULT_TOKEN_PATH` on every trigger. Startup refuses it unless the destination is `object_store` + `azure_blob` |
+| `AZURE_SEARCH_ENDPOINT` | from `constants.ini`, which the repo ships **empty** (no default in code either); Helm sets it from `contentExternal.azure.searchEndpoint`; required while `AZURE_SEARCH_VAULT_SECRET_PATH` is set | The search service's address, as a template. On the public cloud set `https://{service_name}.search.windows.net`, braces included: `{service_name}` is filled from the secret. Without the placeholder the value is used as it stands (a sovereign cloud's host, a test double). Must be `https://`: the request carries the admin key, so an `http://` value is refused at startup |
 | `AZURE_STORAGE_CONTAINER` | **required** for a run on `object_store` + `azure_blob`, no default | Existing destination container. A run without it refuses, naming the variable. An explicit Azure manifest store instead uses `MANIFEST_STORE_BUCKET` |
 | `EXTERNAL_S3_ENDPOINT_URL` / `EXTERNAL_S3_BUCKET_NAME` | for a run on `object_store` + `s3` | The destination: any S3-compatible endpoint (SeaweedFS, MinIO, AWS), chosen by URL alone. Path-style addressing. Not checked at startup, so `/health` comes up before a destination exists. A run refuses and names every missing variable |
 | `EXTERNAL_S3_ACCESS_KEY_ID` / `EXTERNAL_S3_SECRET_ACCESS_KEY` | for a run on `object_store` + `s3` | The destination's **own** credentials. They are passed to boto3 explicitly and never come from its default chain, which would pick up `AWS_*`: those are CKB's read-only keys and are never used to write (rule 6). A blank value is refused rather than defaulted. They need `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:ListBucket` on the destination bucket: every delete first HEADs the key to tell `deleted` from `missing`, and HEAD is authorised as a GET. Without `ListBucket`, a missing key answers 403 and is reported as an error, never as absent. The bucket must not be CKB's own (`S3_BUCKET_NAME` on `S3_ENDPOINT_URL`), and no prefix may contain a `scrapped-data` segment (rule 1). In the chart the credentials come from a Secret (`contentExternal.externalStore.secret`) |
@@ -134,6 +136,65 @@ yet against a real Azure account. Deletes are unverified there: Azurite
 rejects Blob Batch requests, and the Azure store always deletes in batches,
 so check the first real delete in staging (a refused delete waits in the
 drain journal, it is never lost).
+
+### Azure AI Search indexer
+
+The search index over the destination container only catches up once its
+indexer runs. With `AZURE_SEARCH_VAULT_SECRET_PATH` set, every run that
+changed the container asks Azure to run it (`POST
+/indexers/{indexer_name}/run`, answered 202). That covers:
+
+- an export that published, deleted or stale-swept a document;
+- a drain that deleted one;
+- a purge;
+- a `reconcile --repair` that removed an orphaned tail.
+
+A run that changed nothing asks nothing.
+
+How it behaves:
+
+- **Retried on the next run.** Before asking Azure, the run writes
+  `{CONTENT_WORK_DIR}/indexer_trigger_pending`, and only a 202 removes it. A
+  trigger that failed (Vault or the search service unreachable, a refused
+  key) or met an indexer already running (409) stays pending. The next run
+  asks again, even an `unchanged` export. An export that failed after
+  publishing only marks the need; the next completed run triggers.
+- **Never changes a run's outcome.** It runs after the work, still under the
+  run lock. The result is the run line's `indexer_trigger=` field, also in
+  `last_run.json`, `/health` and each operation's report:
+
+  | Value | Meaning |
+  |---|---|
+  | `disabled` | `AZURE_SEARCH_VAULT_SECRET_PATH` is not set |
+  | `not_needed` | Nothing changed and nothing was pending |
+  | `pending` | The run failed; the next completed run triggers |
+  | `triggered` | Azure accepted the request |
+  | `already_running` | Stays pending; the next run asks again |
+  | `failed` | Stays pending; the next run asks again |
+
+- **Read fresh each time.** The secret (`service_name`, the name only, not
+  the URL; `indexer_name`; `admin_key`, an **admin** key, since a query key
+  cannot run an indexer) is read from Vault on every trigger and never
+  cached, so a rotated key is picked up without a restart. The address comes
+  from `AZURE_SEARCH_ENDPOINT` in `constants.ini`, which the repo ships empty:
+  set it per deployment (Helm: `contentExternal.azure.searchEndpoint`). 429
+  and 5xx answers are
+  retried briefly, and the key is never logged.
+
+How each deployment switches it on:
+
+- **Compose:** set `AZURE_SEARCH_VAULT_SECRET_PATH=content-external/azure_search`
+  in the root `.env`, beside the Azure Blob settings, and replace the
+  `REPLACE_ME` placeholders `vault/init.sh` seeded at that path.
+- **Helm:** set
+  `contentExternal.azure.searchVaultSecretPath=content-external/azure_search`.
+  Rendering refuses it on `storeBackend: s3`.
+
+The indexer, its data source (`{CONTENT_EXTERNAL_PREFIX}/agencies/`) and its
+index must already exist; this service only runs the indexer. For a deletion
+to leave the index too, the data source needs a deletion-detection policy
+(native blob soft delete). Without one, a deleted blob's search document
+stays even after the indexer runs ([RUNBOOK.md](RUNBOOK.md#azure-ai-search-indexer)).
 
 ### Reading CKB's bucket
 
@@ -587,7 +648,9 @@ satisfied by a comparison that saw part of the destination.
   `chunk_gaps`, `orphan_tail_*`, `unrecorded_documents`.
 - `--repair`, or `RECONCILE_REPAIR_ENABLED=true` on `POST /reconcile_async`,
   removes **orphaned tail chunks only**. It does so only at `full` scope, and
-  only for a document whose record states its count. A tail is every ordinal
+  only for a document whose record states its count (on the object-store
+  sink, the record is the one every chunk carries, read from chunk `00000`).
+  A tail is every ordinal
   at or past the *larger* of that count and the manifest's, so a live chunk
   the manifest has not caught up with is never deleted. A tail the
   destination refuses (`tails_unresolved`) is retried by the next repair,
@@ -654,7 +717,7 @@ The timer has three states, shown in `/health` as `export_schedule.state`:
 | State | When | What fires |
 |---|---|---|
 | `unknown` | From startup until CKB answers `pipeline/content-export-status` | Nothing. Asked again every 60 s while CKB cannot answer |
-| `active` | The toggle is OFF | One export at once, then one every `EXPORT_SCHEDULE_INTERVAL_SECONDS` (default 3600), measured from that first one. The toggle is still polled |
+| `active` | The toggle is OFF | One export at once, then one every `EXPORT_SCHEDULE_INTERVAL_SECONDS` (default 3600), measured from the last tick CKB answered. A tick CKB does not answer is retried after 30 s, backing off ([below](#a-failed-tick-is-retried)). The toggle is still polled |
 | `inactive` | The toggle is ON, or the gate skipped for a settled reason (no domain configured, unknown domain) | No export. Only the toggle poll runs |
 
 What moves it:
@@ -691,8 +754,39 @@ at `CKB_RUUTER_INTERNAL`, which reads the toggle again and, only while it is OFF
 POSTs `/export_agency_async` back here. The gate stays the one judge of
 whether an export runs; the timer only decides when CKB is asked. A tick's
 result is in `/health` as `export_schedule.last_tick_result`: `started` or
-`busy`, the gate's skip reason, or `unreachable`. An export already running
-when the toggle is switched ON is not cancelled.
+`busy`, the gate's skip reason, `no_agency` (CKB has no agency yet; waits a
+full interval like any settled answer), or a failure, `unreachable` or
+`http_<status>`. An export already running when the toggle is switched ON is
+not cancelled.
+
+#### A failed tick is retried
+
+A tick CKB does not answer with a 200 is a failure: `last_tick_result` is
+`unreachable` when Ruuter did not answer at all, `http_<status>` when it
+answered with a failed flow (300 from the chart's image, 500 from a local
+build). It is tried again 30 s later, then after 60 s, 120 s and so on, never more than
+`EXPORT_SCHEDULE_INTERVAL_SECONDS` apart. The first tick CKB answers resets
+this, and the interval is measured from it. Each failed attempt logs a
+WARNING with its attempt number, the flow's path and HTTP status, and the
+delay before the next; the tick that recovers logs `started after N failed
+attempts`. `/health` shows `export_schedule.consecutive_tick_failures` and
+`next_tick_at`.
+
+This exists for Kubernetes. The timer's first tick fires about a second after
+the pod starts, and the flow's POST back to `/export_agency_async` goes through
+this service's own Service, which routes nothing until the readiness probe
+passes. Ruuter cannot catch that connection failure inside the flow (an
+`error:` step only catches a status code), so the flow fails: HTTP 300 from the
+Ruuter image the chart runs, 500 from a locally built one. Without the
+retry the first export would wait a full interval; with it, the export starts
+within about 30 s of the pod starting. Changing the probes would not help: the
+first tick still comes before the pod is ready.
+
+Retrying is safe. Every attempt meets the gate again, so a retry cannot export
+while the toggle is ON. If a "failed" tick did start an export, the retry
+answers `busy`. Answers CKB did give (`started`, `busy`, a gate skip) are
+never retried, and a `/schedule` call made while a tick was in flight is
+never undone by that tick's retry.
 
 `POST /schedule/start` cannot cause an export while the toggle is ON: its
 tick meets the gate, which skips and stops the timer again, and the next poll
@@ -734,7 +828,7 @@ keeps doing what it was doing and asks again:
 |---|---|
 | CKB's ruuter-internal or the chatbot database, at this service's startup | The timer stays `unknown` and asks again every minute |
 | Either, at a poll | `last_poll_result: unreachable` or `toggle_unreadable`; the state is kept and the next poll is the retry |
-| CKB's ruuter-internal, at a tick | `last_tick_result: unreachable`; the timer keeps its schedule, so the next tick is the retry |
+| CKB's ruuter-internal, at a tick | `last_tick_result: unreachable`, or `http_300` / `http_500` for a failed flow; the tick is retried after 30 s, backing off to the interval ([A failed tick is retried](#a-failed-tick-is-retried)) |
 
 The drain and reconcile are still CronManager jobs, through their own script
 and Ruuter step, `pipeline/content-drain` and `pipeline/content-reconcile`, to
@@ -782,7 +876,7 @@ and reconcile flows return without calling this service:
 | `BUROKRATT_CHATBOT_WIDGET_DOMAIN_ID` empty (the repo default) | skip | `chatbot_domain_not_configured` |
 | The domain is not an active widget domain (typo, removed) | skip | `chatbot_domain_unknown` |
 | `resql-users` answers with an error status | skip | `toggle_unreadable` |
-| `resql-users` cannot be reached | the flow fails (HTTP 500); nothing runs | — |
+| `resql-users` cannot be reached | the flow fails (HTTP 300 from the Ruuter image the chart runs, 500 from a locally built one); nothing runs | — |
 | Latest value for the domain is `'true'` | skip | `llm_module_active` |
 | Latest value is `'false'`, or the domain has no row | **run** | `llm_module_inactive` |
 
@@ -921,14 +1015,14 @@ not a fault in this run.
 
 | Capability | Object-store sink | llm-module sink | Pipeline behaviour when absent |
 |---|---|---|---|
-| Per-document upsert | `metadata.json` + `chunks/NNNNN.json` | one request carrying the record + its chunks | The sink owns batching; the coordinator calls `upsert_document()` either way |
+| Per-document upsert | `chunks/NNNNN.json` only, **each carrying the document's whole record** (no separate metadata blob: a blob indexer such as Azure AI Search cannot join two blobs) | one request carrying the record + its chunks | The sink owns batching; the coordinator calls `upsert_document()` either way |
 | Deterministic addressing | blob key from `ids.py` | `chunk_id` as the point id — a contract requirement | If the far side re-keys on a content hash instead, idempotency is void |
 | `list` | yes | no | Reconcile degrades to manifest-trusted reporting; the orphan sweep uses `synced_at` instead of a listing |
 | Batch delete | s3: yes, or per-key with `EXTERNAL_S3_SUPPORTS_BATCH_DELETE=false`; azure_blob: always Blob Batch | batches of up to 500 document ids, one item each; tails by point id | `DeleteOutcome` is identical either way — a missing batch API stays a performance note |
 | Stale sweep (`STALE_SWEEP_ENABLED`) | not supported — the ordinal tail rule (Stage J) | `synced_at < run start` **and not in the manifest's keep list** (agreed: §13 q4, q12) | Reported as `stale_sweep=not_supported`; never improvised |
 | Agency delete (purge) | prefix delete | by the filterable `agency_id` (agreed: §13 q4, q11) | The purge's residue step reports `not_supported` |
 | Re-chunk (a fingerprint change) | a longer run | a full corpus **re-embed** | On the llm-module sink the run is refused until an operator passes `--accept-rechunk` (RUNBOOK) |
-| Metadata-only merge | 1 small blob write, 0 chunk writes | the record alone, merged onto every point all-or-nothing (agreed: §13 q3), **only with `LLM_MODULE_ENABLE_METADATA_MERGE=true`** | If unsupported or not enabled, `metadata_changed` degrades to a full re-push and a re-embed. Always reported, never hidden |
+| Metadata-only merge | not supported: the record is on every chunk, so a metadata change rewrites every chunk blob (counted as `metadata_full_repush_count`) | the record alone, merged onto every point all-or-nothing (agreed: §13 q3), **only with `LLM_MODULE_ENABLE_METADATA_MERGE=true`** | If unsupported or not enabled, `metadata_changed` degrades to a full re-push and a re-embed. Always reported, never hidden |
 | Atomic per document | no — publish write order provides it | when the document fits one request; a larger one is split into ordered parts, **each carrying the full record** | No chunk is ever retrievable before its document's metadata, regardless of sink |
 | Holds the manifest | yes | no | Manifest store is configured separately for `llm_module` |
 | Read-back for reconcile | via `list` | `GET` per document, listing ordinals (agreed: §13 q13). A `404` counts as "nothing held" only when its body says so | Without it, reconcile reports **"unverifiable"**. With it but no listing, the best result is **"clean_partial"**: `clean` needs a listing |
@@ -1055,14 +1149,32 @@ tests, which run it in-process with no network.
 
 What the object-store sink does and doesn't touch:
 
-- **It writes `metadata.json` before any chunk.** It deletes a document's
-  chunks before its `metadata.json`, and keeps the `metadata.json` whenever a
-  chunk delete fails.
+- **Every chunk blob is self-describing.** Each `chunks/NNNNN.json` holds the
+  document's whole record, flat (`document_id`, `source_base_id`,
+  `source_url`, the three hashes, `chunk_count`, `synced_at`, the sidecar
+  under `source`), plus `agency_id`, `chunk_id`, `ordinal`, `text` and
+  `span`. There is **no `metadata.json`**: a blob indexer reads one blob as
+  one search document and cannot join two, so a separate metadata blob would
+  only be indexed as a junk document. `chunk_id` is the natural index key.
+  A destination exported in the earlier layout (record-less chunks beside a
+  `metadata.json`) is migrated by the export itself: it republishes those
+  documents and removes the `metadata.json`, then remembers in
+  `$CONTENT_WORK_DIR/_layout/` that the destination is clean (RUNBOOK,
+  "Migrating an object-store destination to self-describing chunks").
+- **Chunk `00000` stands in for the record.** It is written first, so it
+  always carries the newest `chunk_count`. On delete, every other object
+  under the document goes first, and chunk `00000` only once they are
+  confirmed gone. It is kept whenever another delete fails. A document
+  with no chunks leaves nothing at the destination.
 - **It parses listings and never counts them.** A pseudo-directory entry
   from a gateway is ignored.
 - **`delete_agency` removes `documents/` only.** When the manifest store is
-  inherited, `manifest.json` and `_control/` share this prefix. They belong
-  to the manifest store and survive a purge.
+  inherited, `_control/` (the manifest and the journal mirrors) shares this
+  prefix. It belongs to the manifest store and survives a purge.
+- **Only chunk blobs live under `{prefix}/agencies/`.** That folder is the
+  Azure AI Search data source, so the manifest is kept at
+  `{prefix}/_control/manifests/{agency_id}/manifest.json`, not beside the
+  chunks. This is temporary; see RUNBOOK "Manifest location (temporary)".
 - **`sweep_stale` is not supported.** On a listable store, orphans are swept
   by the ordinal tail rule; the `synced_at` sweep is for the llm-module sink.
 

@@ -50,6 +50,13 @@ checkAgency:
   next: returnEmpty
 
 # Post only the first agency; the exporter fails loudly if A17's one-agency rule is broken.
+#
+# If content-external cannot be reached, Ruuter fails this flow (HTTP 300 from
+# the published Ruuter image the chart runs, 500 from a local build): an
+# `error:` step catches only a status code, not a connection failure. That is
+# expected for a few seconds after content-external's pod starts on Kubernetes,
+# before its Service routes to it; content-external retries a failed tick after
+# 30 s, backing off, rather than a full interval later.
 exportAgency:
   call: http.post
   args:
@@ -64,6 +71,8 @@ returnSuccess:
   return: ${exportResult.response.body}
   next: end
 
+# No agency yet: answers the empty list, which content-external's timer reads as
+# a settled `no_agency` skip (not a failure to retry).
 returnEmpty:
   return: ${agencies.response.body}
   next: end
