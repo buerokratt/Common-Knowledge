@@ -49,6 +49,7 @@ import type {
   FileItem,
   UploadProgress,
 } from 'components/FileUploader/FileUploader';
+import { ckbPath } from 'utils/paths';
 
 interface FormData {
   search: string;
@@ -693,7 +694,7 @@ const UploadedFiles: FC = () => {
         >
           <div>
             <Link
-              to={`/agency/${sourceData?.agencyBaseId}`}
+              to={ckbPath(`/agency/${sourceData?.agencyBaseId}`)}
               style={{ textDecoration: 'none' }}
             >
               <span className="agencies__agency">{sourceData?.url}</span>

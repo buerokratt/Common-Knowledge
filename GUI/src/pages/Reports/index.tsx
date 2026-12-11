@@ -19,6 +19,7 @@ import {
   ReportListParams,
 } from 'services/reports';
 import { errorMessage } from 'services/errors';
+import { ckbPath } from 'utils/paths';
 import 'pages/Agency/AgencyList.scss';
 
 const Reports: FC = () => {
@@ -167,7 +168,7 @@ const Reports: FC = () => {
       cell: ({ row }) => (
         <div className="agencies__agency-cell">
           <Link
-            to={`/reports/${row.original.baseId}`}
+            to={ckbPath(`/reports/${row.original.baseId}`)}
             style={{ textDecoration: 'underline', color: '#005AA3' }}
           >
             {row.original.agencyName}
