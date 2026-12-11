@@ -336,8 +336,8 @@ services:
   data-export:
     container_name: data-export
     build:
-      context: ./data-export
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: data-export/Dockerfile
     ports:
       - 8889:8888
     # Reads and deletes through Ruuter-internal only (#494); CKB_RUUTER_INTERNAL
@@ -481,7 +481,8 @@ services:
   scrapper-server:
     container_name: scrapper-server
     build:
-      context: ./scrapper
+      context: .
+      dockerfile: scrapper/Dockerfile
       target: server
     ports:
       - 8080:8080
@@ -499,7 +500,8 @@ services:
   scrapper-celery:
     container_name: scrapper-celery
     build:
-      context: ./scrapper
+      context: .
+      dockerfile: scrapper/Dockerfile
       target: celery
     volumes:
       - ./scrapped-data:/scrapped-data
