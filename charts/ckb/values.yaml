@@ -320,9 +320,10 @@ dataExport:
     type: ClusterIP
     port: 8889
     targetPort: 8888
-  env:
-    - name: DB_URI
-      value: "postgresql://byk:CHANGEME@database:5432/services_db"
+  # No database credentials: data-export reaches CKB only through
+  # Ruuter-internal (#494). Endpoints come from constants.ini
+  # (data-export-configmap.yaml).
+  env: []
   volumes:
     enabled: false
   extraVolumes: []
