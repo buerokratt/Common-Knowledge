@@ -19,6 +19,7 @@ import {
   ApiIntegrationsListParams,
 } from 'services/sources';
 import { errorMessage } from 'services/errors';
+import { ckbPath } from 'utils/paths';
 import 'pages/Agency/AgencyList.scss';
 
 const ApiList: FC = () => {
@@ -140,7 +141,7 @@ const ApiList: FC = () => {
       enableColumnFilter: false,
       cell: ({ row }) => (
         <Link
-          to={`/api/${row.original.baseId}`}
+          to={ckbPath(`/api/${row.original.baseId}`)}
           style={{ textDecoration: 'underline', color: '#005AA3' }}
         >
           <div className="agencies__agency-cell">
@@ -220,7 +221,7 @@ const ApiList: FC = () => {
 
           <Link
             style={{ display: 'flex', textDecoration: 'none' }}
-            to={`/api/${row.original.baseId}/schedule`}
+            to={ckbPath(`/api/${row.original.baseId}/schedule`)}
           >
             <Button
               disabled={row.original.status === 'running'}

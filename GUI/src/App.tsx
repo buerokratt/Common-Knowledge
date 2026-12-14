@@ -23,6 +23,7 @@ import ApiDetail from 'pages/API/ApiDetail';
 
 import './locale/et_EE';
 import useTabCloseEffect from 'hooks/useTabCloseEffects';
+import { CKB_BASE, ckbPath } from 'utils/paths';
 
 const customJwtCookieKey = 'customJwtCookie';
 
@@ -97,28 +98,28 @@ const App: FC = () => {
 
   return (
     <Routes>
-      <Route element={<CKBLayout />}>
-        <Route index element={<Navigate to="/agency" />} />
+      <Route path={CKB_BASE} element={<CKBLayout />}>
+        <Route index element={<Navigate to={ckbPath('/agency')} />} />
 
         {/* Agency routes */}
-        <Route path="/agency" element={<AgencyList />} />
-        <Route path="/agency/add" element={<AddAgency />} />
-        <Route path="/agency/:id" element={<Agency />} />
+        <Route path="agency" element={<AgencyList />} />
+        <Route path="agency/add" element={<AddAgency />} />
+        <Route path="agency/:id" element={<Agency />} />
 
         {/* API Integration routes */}
-        <Route path="/api" element={<ApiList />} />
-        <Route path="/api/:id" element={<ApiDetail />} />
-        <Route path="/api/:id/schedule" element={<Settings />} />
+        <Route path="api" element={<ApiList />} />
+        <Route path="api/:id" element={<ApiDetail />} />
+        <Route path="api/:id/schedule" element={<Settings />} />
 
         {/* Unified files route */}
-        <Route path="/source/:id/files" element={<Files />} />
+        <Route path="source/:id/files" element={<Files />} />
 
         {/* Reports routes */}
-        <Route path="/reports" element={<Reports />} />
-        <Route path="/reports/:id" element={<Report />} />
+        <Route path="reports" element={<Reports />} />
+        <Route path="reports/:id" element={<Report />} />
 
         {/* Settings route */}
-        <Route path="/source/:id/schedule" element={<Settings />} />
+        <Route path="source/:id/schedule" element={<Settings />} />
       </Route>
     </Routes>
   );

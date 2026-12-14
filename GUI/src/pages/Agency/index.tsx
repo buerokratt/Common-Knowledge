@@ -18,6 +18,7 @@ import {
   AgencyListParams,
 } from 'services/agencies';
 import { errorMessage } from 'services/errors';
+import { ckbPath } from 'utils/paths';
 import './AgencyList.scss';
 
 const AgencyComponent: FC = () => {
@@ -155,7 +156,7 @@ const AgencyComponent: FC = () => {
       enableColumnFilter: false,
       cell: ({ row }) => (
         <Link
-          to={`/agency/${row.original.baseId}`}
+          to={ckbPath(`/agency/${row.original.baseId}`)}
           style={{ textDecoration: 'underline', color: '#005AA3' }}
         >
           <div className="agencies__agency-cell">{row.original.name}</div>
@@ -220,7 +221,7 @@ const AgencyComponent: FC = () => {
         <h1 className="h1">{t('knowledgeBase.agencies')}</h1>
         <Track gap={12}>
           {!knowledgeBaseData.total && (
-            <Link to="/agency/add">
+            <Link to={ckbPath('/agency/add')}>
               <Button appearance="primary">{t('knowledgeBase.addAgency')}</Button>
             </Link>
           )}

@@ -53,6 +53,7 @@ import {
 } from 'services/files';
 import { getSource, startCleaning } from 'services/sources';
 import { errorMessage } from 'services/errors';
+import { ckbPath } from 'utils/paths';
 
 interface FormData {
   search: string;
@@ -841,7 +842,7 @@ const ScrapedFiles: FC = () => {
         >
           <div>
             <Link
-              to={`/agency/${sourceData?.agencyBaseId}`}
+              to={ckbPath(`/agency/${sourceData?.agencyBaseId}`)}
               style={{ textDecoration: 'none' }}
             >
               <span className="agencies__agency">{sourceData?.url}</span>
