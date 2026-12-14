@@ -1,0 +1,131 @@
+declaration:
+  call: declare
+  version: 0.1
+  description: "One keyset page of a table's old row versions, for data-export"
+  method: get
+  accepts: json
+  returns: json
+  namespace: export
+  allowlist:
+    params:
+      - field: table
+        type: string
+        description: "agency, source, source_file, source_run_page or source_run_report"
+      - field: exportBoundary
+        type: string
+        description: "ISO-8601 timestamp; only versions updated before it are listed"
+      - field: afterId
+        type: string
+        description: "Exclusive lower bound for the row id; the nil UUID for the first page"
+      - field: pageSize
+        type: number
+        description: "Maximum rows per page"
+
+# data-export reads CKB only through Ruuter-internal, never Postgres or Resql
+# directly (issue #494). Its caller is data-export/app/ckb_ruuter.py, which
+# pages through every old version by row id, writes them to a .csv.gz archive,
+# and then calls POST /export/delete-old-versions.
+#
+# `table` picks one of five fixed Resql queries; anything else is rejected, so
+# no caller value ever reaches the URL unchecked.
+#
+#   a param missing                 -> 400 "missing_param: <name>"
+#   table not one of the five       -> 400 "unknown_table"
+#   Resql answers with any non-2xx  -> 502 {error: resql_error}
+#   Resql unreachable or timed out  -> 500, null body: Ruuter aborts the flow
+#
+# The status is checked explicitly because CKB's httpCodesAllowList lets a
+# Resql 400/401/403/500 through as a normal result: without the check the
+# caller would get HTTP 200 {"response": "Bad Request"}.
+#
+# limit is in KB: Ruuter buffers at most 256 KB of a response by default, and
+# a page of full rows can exceed that. Logging is off because ruuter-internal
+# logs whole response bodies.
+
+extractRequestData:
+  assign:
+    table: ${incoming.params.table}
+    exportBoundary: ${incoming.params.exportBoundary}
+    afterId: ${incoming.params.afterId}
+    pageSize: ${incoming.params.pageSize}
+  next: checkParams
+
+checkParams:
+  switch:
+    - condition: ${!table}
+      next: returnMissingTable
+    - condition: ${!exportBoundary}
+      next: returnMissingExportBoundary
+    - condition: ${!afterId}
+      next: returnMissingAfterId
+    - condition: ${!pageSize}
+      next: returnMissingPageSize
+  next: checkTable
+
+checkTable:
+  switch:
+    - condition: ${["agency", "source", "source_file", "source_run_page", "source_run_report"].includes(table)}
+      next: getOldVersions
+  next: returnUnknownTable
+
+getOldVersions:
+  call: http.get
+  args:
+    url: "[#CKB_RESQL]/export/list_old_${table}_versions"
+    query:
+      export_boundary: ${exportBoundary}
+      after_id: ${afterId}
+      page_size: ${pageSize}
+  timeout: 25000
+  limit: 8192
+  logging:
+    request: false
+    response: false
+  result: res
+  error: assignUpstreamError
+  next: checkStatus
+
+checkStatus:
+  switch:
+    - condition: ${200 <= res.response.statusCodeValue && res.response.statusCodeValue < 300}
+      next: returnSuccess
+  next: assignUpstreamError
+
+assignUpstreamError:
+  assign:
+    upstreamError: { "error": "resql_error", "query": "export/list_old_${table}_versions", "upstreamStatus": "${res.response.statusCodeValue}" }
+  next: returnUpstreamError
+
+returnUpstreamError:
+  return: ${upstreamError}
+  status: 502
+  next: end
+
+returnMissingTable:
+  return: "missing_param: table"
+  status: 400
+  next: end
+
+returnMissingExportBoundary:
+  return: "missing_param: exportBoundary"
+  status: 400
+  next: end
+
+returnMissingAfterId:
+  return: "missing_param: afterId"
+  status: 400
+  next: end
+
+returnMissingPageSize:
+  return: "missing_param: pageSize"
+  status: 400
+  next: end
+
+returnUnknownTable:
+  return: "unknown_table"
+  status: 400
+  next: end
+
+returnSuccess:
+  return: ${res.response.body}
+  next: end

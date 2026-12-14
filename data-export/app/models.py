@@ -7,5 +7,3 @@ class OkResponse(BaseModel):
 
 class ExportTask(BaseModel):
     name: str
-    select_query: str
-    delete_query: str
