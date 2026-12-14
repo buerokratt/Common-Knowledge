@@ -27,7 +27,7 @@ from exporter_fakes import (
     make_row,
     patch_wiring,
 )
-from exporter_ops_world import AGENCY, OpsWorld, documents_prefix, text
+from exporter_ops_world import AGENCY, OpsWorld, documents_prefix, record_key, text
 
 
 @pytest.fixture
@@ -63,15 +63,35 @@ def test_a_purge_also_removes_what_the_manifest_never_recorded(
 ) -> None:
     """The agency-scoped delete takes anything an uncommitted run left."""
     world.publish(("d1", text(3)))
-    stray = documents_prefix("unrecorded") + "/metadata.json"
-    world.store.objects[stray] = world.store.objects[
-        documents_prefix("d1") + "/metadata.json"
-    ]
+    stray = record_key("unrecorded")
+    world.store.objects[stray] = world.store.objects[record_key("d1")]
 
     report = world.purge()
 
     assert report.outcome == "purged"
     assert report.residue == "deleted"
+    assert _documents(world) == []
+
+
+def test_a_purge_removes_record_objects_left_by_the_earlier_layout(
+    world: OpsWorld,
+) -> None:
+    """The migration step: a destination written before chunks carried their
+    record still holds a metadata.json per document. The purge takes those
+    too, and then reads the destination as empty, so the next export can
+    bootstrap it afresh."""
+    world.publish(("d1", text(3)))
+    legacy = [
+        documents_prefix(document_id) + "/metadata.json"
+        for document_id in ("d1", "record-only")
+    ]
+    for key in legacy:
+        world.store.objects[key] = world.store.objects[record_key("d1")]
+
+    report = world.purge()
+
+    assert report.outcome == "purged"
+    assert report.residual == "verified_empty"
     assert _documents(world) == []
 
 
@@ -81,7 +101,7 @@ def test_the_manifest_and_its_journal_mirrors_survive_a_purge(world: OpsWorld) -
     world.purge("purge-1")
 
     keys = set(world.manifest_client.objects)
-    assert f"manifests/agencies/{AGENCY}/manifest.json" in keys
+    assert f"manifests/_control/manifests/{AGENCY}/manifest.json" in keys
     assert "manifests/_control/deletions/pending-purge-1.jsonl" in keys
 
 

@@ -41,6 +41,22 @@ tests/test_manifest_store.py, so editing `Manifest` or `ManifestDocumentEntry`
 without bumping a version fails CI — and a bump that changes the shape of a
 manifest already written must ship its migration with it.
 
+TEMPORARY LEGACY FALLBACK. The manifest moved from
+`{prefix}/agencies/{agency_id}/manifest.json` to
+`{prefix}/_control/manifests/{agency_id}/manifest.json`, because the Azure AI
+Search data source is the whole `agencies/` folder and must hold chunk blobs
+only (see MANIFEST_BLOB_KEY_TEMPLATE). A deployment written before the move
+has its manifest at the legacy key and chunks at the destination, so reading
+the new key alone would look like a first run that F21 then refuses. So
+`load` falls back to the legacy key when the new one is absent, and MOVES what
+it finds: the same bytes PUT to the new key, then the legacy blob deleted.
+The move happens on load, not on commit, because an `unchanged` run never
+commits. It stays fail-closed: the legacy manifest is parsed like any other
+before anything is written, every store error propagates, and only the
+legacy delete is best effort. A leftover legacy blob is harmless (the new key
+always wins), and every commit retries the delete. Removed, with
+`legacy_manifest_key`, when the move is reverted.
+
 WHAT IT DOES NOT DECIDE. The `sink_id` guard (F17) and the
 DIFF_ON_MISSING_MANIFEST policy (F6) are the manifest service's. This module
 returns a faithfully parsed manifest, or `None`, or raises; it interprets
@@ -61,11 +77,13 @@ from exporter.core.constants import (
     MANIFEST_SCHEMA_VERSION,
 )
 from exporter.core.ids import (
+    legacy_manifest_key,
     manifest_key,
     pending_deletions_key,
     validate_prefix,
     validate_segment,
 )
+from exporter.core.redaction import sanitize_sensitive_text
 from exporter.core.schemas import Manifest, ManifestDocumentEntry
 from exporter.stores.base import (
     JSON_CONTENT_TYPE,
@@ -130,6 +148,8 @@ class ManifestStore:
         key = self.key_for(agency_id)
         raw = self._client.get_bytes(key)
         if raw is None:
+            raw = self._migrate_legacy(agency_id)
+        if raw is None:
             logger.info("no manifest at %s; first run for this agency", key)
             return None
         manifest = _parse_manifest(raw, key=key, agency_id=agency_id)
@@ -166,7 +186,73 @@ class ManifestStore:
             len(manifest.documents),
             stored.etag,
         )
+        # After the commit point, so best effort: nothing after it may fail
+        # the run (F6). Retries a legacy delete that failed during `load`.
+        self._delete_legacy(manifest.agency_id)
         return stored
+
+    # -- TEMPORARY legacy fallback (see the module docstring) ----------------
+
+    def _migrate_legacy(self, agency_id: str) -> bytes | None:
+        """Move a manifest at the legacy key to the new key, returning its
+        bytes, or `None` when there is none either (a genuine first run).
+
+        Parsed before anything is written, so a legacy manifest that cannot be
+        trusted raises `ManifestUnreadable` and stays where it is. A failed PUT
+        propagates and leaves the legacy blob intact, so the next run retries.
+        """
+        legacy_key = legacy_manifest_key(self._prefix, agency_id)
+        raw = self._client.get_bytes(legacy_key)
+        if raw is None:
+            return None
+        _parse_manifest(raw, key=legacy_key, agency_id=agency_id)
+        key = self.key_for(agency_id)
+        self._client.put_bytes(key, raw, content_type=JSON_CONTENT_TYPE)
+        logger.info("manifest migrated from %s to %s", legacy_key, key)
+        if not self._client.capabilities.can_delete:
+            logger.warning(
+                "legacy manifest %s left in place: the manifest store cannot "
+                "delete. %s is the manifest of record; delete the legacy blob "
+                "by hand so the indexer stops reading it",
+                legacy_key,
+                key,
+            )
+        self._delete_legacy(agency_id)
+        return raw
+
+    def _delete_legacy(self, agency_id: str) -> None:
+        """Best effort: a legacy blob left behind is harmless, because the
+        new key always wins, and the next commit tries again. Already gone is
+        a success, so after the move this costs one quiet call per commit.
+
+        Skipped on a client that cannot delete, which would only defer it
+        on every commit; `_migrate_legacy` warns about that once.
+        """
+        legacy_key = legacy_manifest_key(self._prefix, agency_id)
+        if not self._client.capabilities.can_delete:
+            return
+        try:
+            outcome = self._client.delete_many([legacy_key])
+        except StoreError as exc:
+            logger.warning(
+                "legacy manifest %s could not be deleted (%s: %s); %s is the "
+                "manifest of record, and the next commit retries the delete",
+                legacy_key,
+                type(exc).__name__,
+                sanitize_sensitive_text(str(exc)),
+                self.key_for(agency_id),
+            )
+            return
+        if outcome.deleted:
+            logger.info("legacy manifest %s deleted", legacy_key)
+        if not outcome.is_complete:
+            logger.warning(
+                "legacy manifest %s was not deleted (%s); %s is the manifest "
+                "of record, and the next commit retries the delete",
+                legacy_key,
+                ", ".join(f"{k}={v}" for k, v in outcome.counts().items() if v),
+                self.key_for(agency_id),
+            )
 
     def mirror_deletion_journal(self, run_id: str, payload: bytes) -> StoreObject:
         """Copy a run's local deferred-deletion journal here (F7).

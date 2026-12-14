@@ -23,9 +23,12 @@ declaration:
 #   the domain constant empty            -> skip  chatbot_domain_not_configured
 #   domain not an active widget domain   -> skip  chatbot_domain_unknown
 #   resql-users answers with an error    -> skip  toggle_unreadable
-#   resql-users unreachable              -> the calling flow fails (HTTP 500):
-#                                           Ruuter aborts on a call that
-#                                           cannot connect, so nothing runs
+#   resql-users unreachable              -> the calling flow fails (HTTP 300
+#                                           from the published Ruuter image
+#                                           the chart runs, 500 from a local
+#                                           build): Ruuter aborts on a call
+#                                           that cannot connect, so nothing
+#                                           runs
 #   latest value 'true'                  -> skip  llm_module_active
 #   latest value 'false', or no row      -> run   llm_module_inactive
 #

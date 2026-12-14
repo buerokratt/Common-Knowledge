@@ -71,6 +71,8 @@ _RESERVED = frozenset(
         "dead_lettered",
         "stale_sweep",
         "rechunk",
+        "indexer_trigger",
+        "legacy_layout_waiting",
         *(f"{_UPSERT_PREFIX}{outcome}" for outcome in UPSERT_OUTCOMES),
     }
 )
@@ -104,6 +106,8 @@ def format_run_line(
     dead_lettered: int = 0,
     stale_sweep: str = "disabled",
     rechunk: str | None = None,
+    indexer_trigger: str = "disabled",
+    legacy_layout_waiting: int = 0,
 ) -> str:
     """Render the terminal line. Pure — no logging, so it is testable.
 
@@ -140,6 +144,12 @@ def format_run_line(
         "stale_sweep": scrub_value(stale_sweep),
         # L18: `refused` means a re-chunk is waiting for an operator.
         "rechunk": scrub_value(rechunk) if rechunk else "-",
+        # Whether the search index was asked to catch up. `failed` and
+        # `already_running` stay pending; the next run asks again.
+        "indexer_trigger": scrub_value(indexer_trigger),
+        # Documents still in the earlier object-store layout. Non-zero for
+        # more than a few runs: one cannot republish; the WARNING names it.
+        "legacy_layout_waiting": str(int(legacy_layout_waiting)),
     }
     for bucket in DIFF_BUCKETS:
         fields[f"{_COUNT_PREFIX}{bucket}"] = str(int(counts.get(bucket, 0)))
@@ -166,6 +176,8 @@ def log_run_outcome(
     dead_lettered: int = 0,
     stale_sweep: str = "disabled",
     rechunk: str | None = None,
+    indexer_trigger: str = "disabled",
+    legacy_layout_waiting: int = 0,
 ) -> str:
     """Emit the terminal line once, and return it.
 
@@ -187,6 +199,8 @@ def log_run_outcome(
         dead_lettered=dead_lettered,
         stale_sweep=stale_sweep,
         rechunk=rechunk,
+        indexer_trigger=indexer_trigger,
+        legacy_layout_waiting=legacy_layout_waiting,
     )
     logger.error(line) if outcome == "failed" else logger.info(line)
     return line

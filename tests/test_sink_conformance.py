@@ -81,7 +81,8 @@ _LAYOUT = re.compile(
 )
 
 # A write is ("put", document_id, ordinal | None); a delete the same with
-# "delete". None is the document's record.
+# "delete". None is the document's record, on a sink that keeps one apart
+# from its chunks.
 Event = tuple[str, str, int | None]
 
 
@@ -91,9 +92,15 @@ class Harness:
     Observation never goes through the sink under test: a sink that cannot
     read back (the llm-module, until Open item 10) is still checked against
     what its destination actually holds.
+
+    `record_ordinal` names the event that IS the record: None where the sink
+    keeps a record apart from its chunks, 0 where every chunk carries it and
+    chunk 00000 stands in for it (`record_in_chunks`, the object-store sink).
+    F3 and F4 are asserted against that event either way.
     """
 
     sink: ContentSink
+    record_ordinal: int | None = None
 
     def reset(self) -> None:
         raise NotImplementedError
@@ -136,8 +143,9 @@ class StoreHarness(Harness):
     sink: ContentSink
     store: InMemoryStore | ObservedStore
     prefix: str
-    metadata_key: Callable[[str], str]
+    record_key: Callable[[str], str]
     chunk_key: Callable[[str, int], str]
+    record_ordinal: int | None = None
 
     def probe(self, document_id: str) -> DocumentProbe | None:
         return self.sink.read_document(document_id)
@@ -168,7 +176,7 @@ class StoreHarness(Harness):
         return found
 
     def fail_record_write(self, document_id: str) -> None:
-        self.store.fail_keys.add(self.metadata_key(document_id))
+        self.store.fail_keys.add(self.record_key(document_id))
 
     def fail_chunk_write(self, document_id: str, ordinal: int) -> None:
         self.store.fail_keys.add(self.chunk_key(document_id, ordinal))
@@ -193,7 +201,8 @@ class StoreHarness(Harness):
     def plant_stray(self, document_id: str, name: str) -> str:
         """Write an object under a document that matches no layout key — a
         leftover from an older layout, or something an operator put there."""
-        key = self.metadata_key(document_id).rsplit("/", 1)[0] + "/" + name
+        chunk_key = self.chunk_key(document_id, 0)
+        key = chunk_key[: chunk_key.index("/chunks/") + 1] + name
         self.store.put_bytes(key, b"stray")
         return key
 
@@ -313,12 +322,14 @@ def _object_store_harness(
     sink = ObjectStoreSink(
         store=store, prefix=prefix, agency_id=AGENCY, sink_id="object_store"
     )
+    # No record object: every chunk carries the record, chunk 00000 anchors it.
     return StoreHarness(
         sink=sink,
         store=store,
         prefix=prefix,
-        metadata_key=sink._metadata_key,
+        record_key=lambda document_id: sink._chunk_key(document_id, 0),
         chunk_key=sink._chunk_key,
+        record_ordinal=0,
     )
 
 
@@ -328,7 +339,7 @@ def _recording_harness() -> Harness:
         sink=sink,
         store=sink.store,
         prefix=RecordingSink.PREFIX,
-        metadata_key=sink._metadata_key,
+        record_key=sink._metadata_key,
         chunk_key=sink._chunk_key,
     )
 
@@ -459,7 +470,8 @@ def test_every_document_is_written_record_first(harness: Harness) -> None:
     for verb, document_id, ordinal in harness.events():
         if verb == "put":
             first_write.setdefault(document_id, ordinal)
-    assert first_write == {"d1": None, "d2": None}
+    record = harness.record_ordinal
+    assert first_write == {"d1": record, "d2": record}
 
 
 def test_a_failed_record_write_leaves_no_chunk_retrievable(harness: Harness) -> None:
@@ -548,9 +560,11 @@ def test_a_document_delete_removes_chunks_before_the_record(harness: Harness) ->
 
     assert outcome == DeleteOutcome(deleted=("d1",))
     deletes = [event for event in harness.events() if event[0] == "delete"]
-    record_at = deletes.index(("delete", "d1", None))
+    record = harness.record_ordinal
+    record_at = deletes.index(("delete", "d1", record))
     assert all(ordinal is not None for _, _, ordinal in deletes[:record_at])
-    assert {ordinal for _, _, ordinal in deletes[:record_at]} == {0, 1, 2}
+    assert {ordinal for _, _, ordinal in deletes[:record_at]} == {0, 1, 2} - {record}
+    assert deletes[record_at + 1 :] == []
     assert harness.probe("d1") is None
 
 
@@ -582,7 +596,7 @@ def test_a_document_delete_leaves_nothing_behind(harness: Harness, stray: str) -
     assert outcome == DeleteOutcome(deleted=("d1",))
     assert not harness.holds(stray_key)
     deletes = [event for event in harness.events() if event[0] == "delete"]
-    assert deletes[-1] == ("delete", "d1", None)
+    assert deletes[-1] == ("delete", "d1", harness.record_ordinal)
 
 
 def test_an_agency_delete_leaves_no_stray_behind(harness: Harness) -> None:
@@ -774,16 +788,18 @@ def test_a_sink_without_a_listing_refuses_to_list(variant: str) -> None:
 
 def test_an_object_store_sink_declares_only_what_its_store_can_do() -> None:
     """Honest declaration: no listing means no read-back and no agency
-    delete, because both are built on a listing."""
+    delete, because both are built on a listing. Never a metadata-only
+    merge, whatever the store: every chunk carries the record."""
     sink = _degraded_sinks()["object_store[no listing, no reads]"]
     assert sink.capabilities == SinkCapabilities(
         can_list=False,
         can_read_back=False,
-        supports_metadata_only_merge=True,
+        supports_metadata_only_merge=False,
         supports_batch_delete=False,
         atomic_per_document=False,
         supports_agency_scoped_delete=False,
         max_concurrency=MAX_CONCURRENCY,
+        record_in_chunks=True,
     )
 
 
