@@ -340,14 +340,14 @@ services:
       dockerfile: data-export/Dockerfile
     ports:
       - 8889:8888
+    # Reads and deletes through Ruuter-internal only (#494); CKB_RUUTER_INTERNAL
+    # comes from constants.ini.
     depends_on:
-      - database
-    environment:
-      - DB_URI=postgresql://byk:01234@database:5432/services_db
+      - ruuter-internal
     command: python debug.py
     volumes:
-      - ./DSL/Export:/DSL
       - ./data-export:/app
+      - ./constants.ini:/app/constants.ini:ro
       - ./exported-data:/exported-data
     networks:
       - bykstack
@@ -671,6 +671,15 @@ services:
       - CKB_VAULT=${CKB_VAULT_ADDR:-http://ckb-vault:8200}
       - VAULT_TOKEN_PATH=/agent/out/token
       - VAULT_SECRET_PATH=blob/connections/azure_blob/content
+      # The Azure AI Search indexer trigger: off while empty. Staging sets, in
+      # its .env, AZURE_SEARCH_VAULT_SECRET_PATH=content-external/azure_search
+      # (with the azure_blob settings above), after replacing the REPLACE_ME
+      # placeholders vault/init.sh seeded there. Every run that changed the
+      # container then asks the indexer to run. It also needs the search
+      # service's address: set AZURE_SEARCH_ENDPOINT in constants.ini, which
+      # the repo ships empty (https://{service_name}.search.windows.net on the
+      # public cloud).
+      - AZURE_SEARCH_VAULT_SECRET_PATH=${AZURE_SEARCH_VAULT_SECRET_PATH:-}
     # s3 does not use Vault; an azure_blob run without a token fails with ConfigurationError.
     networks:
       - bykstack

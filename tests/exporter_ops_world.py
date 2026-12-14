@@ -29,6 +29,7 @@ from exporter.services.operations import (
 from exporter.services.publish_service import PublishCoordinator
 from exporter.services.purge_service import Purger
 from exporter.services.reconcile_service import Reconciler
+from exporter.services.search_indexer import IndexerTrigger
 from exporter.sinks.base import ContentSink
 from exporter.sinks.object_store_sink import ObjectStoreSink
 from exporter_fakes import FakeDocumentSource, InMemoryStore, make_row
@@ -53,12 +54,14 @@ def documents_prefix(document_id: str = "") -> str:
     return f"{PREFIX}/agencies/{AGENCY}/documents/{document_id}"
 
 
-def metadata_key(document_id: str) -> str:
-    return f"{documents_prefix(document_id)}/metadata.json"
-
-
 def chunk_key(document_id: str, ordinal: int) -> str:
     return f"{documents_prefix(document_id)}/chunks/{ordinal:05d}.json"
+
+
+def record_key(document_id: str) -> str:
+    """The object-store sink keeps no record object: every chunk carries the
+    record, and chunk 00000 stands in for it."""
+    return chunk_key(document_id, 0)
 
 
 @dataclass
@@ -69,6 +72,8 @@ class OpsWorld:
     manifest_client: InMemoryStore = field(default_factory=InMemoryStore)
     sink: ContentSink | None = None
     ticks: Iterator[int] = field(default_factory=itertools.count)
+    # Handed to the export and every operation, as wiring.py does.
+    indexer: IndexerTrigger | None = None
 
     def __post_init__(self) -> None:
         if self.sink is None:
@@ -117,6 +122,7 @@ class OpsWorld:
             concurrency=1,
             sink_failure_abort_threshold=25,
             clock=self.clock,
+            indexer=self.indexer,
         ).export(run_id)
 
     def publish(self, *documents: tuple[str, str]) -> Manifest:
@@ -154,6 +160,7 @@ class OpsWorld:
             work_dir=self.work_dir,
             state=OperationStateStore(self.work_dir, "drain"),
             clock=self.clock,
+            indexer=self.indexer,
         ).drain(run_id, dry_run=dry_run)
 
     def reconcile(
@@ -165,6 +172,7 @@ class OpsWorld:
             work_dir=self.work_dir,
             state=OperationStateStore(self.work_dir, "reconcile"),
             clock=self.clock,
+            indexer=self.indexer,
         ).reconcile(run_id, repair=repair)
 
     def purge(self, run_id: str = "purge-1") -> PurgeReport:
@@ -175,4 +183,5 @@ class OpsWorld:
             work_dir=self.work_dir,
             state=OperationStateStore(self.work_dir, "purge"),
             clock=self.clock,
+            indexer=self.indexer,
         ).purge(run_id, confirm=AGENCY)

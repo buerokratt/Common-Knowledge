@@ -1,44 +1,26 @@
-import logging
+import csv
 import gzip
-
+import logging
 from datetime import datetime
-from pathlib import Path
 
-from app.db import get_connection
-from app.models import ExportTask
+from app import ckb_ruuter
 from app.config import settings
+from app.models import ExportTask
 
 logger = logging.getLogger(__name__)
 
-
-class ExportTaskError(Exception):
-    pass
-
-
-def get_export_task(task_folder: Path) -> ExportTask:
-    select_file_path = task_folder / "select.sql"
-    if not select_file_path.exists():
-        raise ExportTaskError("select.sql have to exist")
-
-    with select_file_path.open() as select_file:
-        select_sql = select_file.read()
-
-    delete_file_path = task_folder / "delete.sql"
-    if not delete_file_path.exists():
-        raise ExportTaskError("delete.sql have to exist")
-
-    with delete_file_path.open() as delete_file:
-        delete_sql = delete_file.read()
-
-    return ExportTask(
-        name=task_folder.name,
-        select_query=select_sql,
-        delete_query=delete_sql,
-    )
+# One Resql list/delete query pair per table under DSL/Resql/ckb/*/export/.
+EXPORT_TABLES = (
+    "agency",
+    "source",
+    "source_file",
+    "source_run_page",
+    "source_run_report",
+)
 
 
 def get_export_tasks() -> list[ExportTask]:
-    return [get_export_task(task) for task in settings.dsl_path.iterdir()]
+    return [ExportTask(name=table) for table in EXPORT_TABLES]
 
 
 def perform_export(export_task: ExportTask) -> None:
@@ -48,19 +30,21 @@ def perform_export(export_task: ExportTask) -> None:
         settings.export_path / f"{export_task.name}-{export_boundary_str}.csv.gz"
     )
     str_path = export_path.as_posix()
-    with gzip.open(str_path, "w") as export_file:
-        conn = get_connection()
-        with conn.cursor() as cursor:
-            cursor.copy_expert(
-                cursor.mogrify(
-                    export_task.select_query, {"export_boundary": export_boundary}
-                ),
-                export_file,
+    with gzip.open(str_path, "wt", newline="", encoding="utf-8") as export_file:
+        writer = None
+        after_id = ckb_ruuter.NIL_UUID
+        while True:
+            rows = ckb_ruuter.get_old_versions(
+                export_task.name, export_boundary, after_id, settings.export_page_size
             )
-            cursor.execute(
-                export_task.delete_query, {"export_boundary": export_boundary}
-            )
-            cursor.execute("COMMIT;")
+            if not rows:
+                break
+            if writer is None:
+                writer = csv.DictWriter(export_file, fieldnames=list(rows[0].keys()))
+                writer.writeheader()
+            writer.writerows(rows)
+            after_id = rows[-1]["id"]
+    ckb_ruuter.delete_old_versions(export_task.name, export_boundary)
 
 
 def perform_exports() -> None:

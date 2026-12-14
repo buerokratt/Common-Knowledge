@@ -211,7 +211,7 @@ def operation_task(
         # A17, authoritative, as for an export.
         require_single_agency(settings)
         context = build_deletion_context(
-            settings, agency_id=task.agency_id, run_id=task.run_id
+            settings, agency_id=task.agency_id, run_id=task.run_id, work_dir=work_dir
         )
     except Exception as exc:
         log_error_line(
@@ -230,6 +230,7 @@ def operation_task(
             manifests=context.manifests,
             work_dir=work_dir,
             state=state,
+            indexer=context.indexer,
         ).drain(task.run_id, dry_run=task.dry_run)
     if task.operation == "reconcile":
         return Reconciler(
@@ -237,6 +238,7 @@ def operation_task(
             manifests=context.manifests,
             work_dir=work_dir,
             state=state,
+            indexer=context.indexer,
         ).reconcile(task.run_id, repair=task.repair)
     return Purger(
         sink=context.sink,
@@ -244,6 +246,7 @@ def operation_task(
         chunker_fingerprint=context.chunker_fingerprint,
         work_dir=work_dir,
         state=state,
+        indexer=context.indexer,
     ).purge(task.run_id, confirm=task.confirm or "")
 
 

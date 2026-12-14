@@ -215,8 +215,9 @@ fi
 # content-external/*, NOT under llm/connections/*: cleaner-policy and
 # llm-orchestration-policy can read everything there, and the llm-module
 # bearer credential is this service's alone. The agent token is read per use
-# by exporter/api/config.py:fetch_llm_module_token (llm-module) and
-# get_vault_secrets (Azure Blob), never cached.
+# by exporter/api/config.py:fetch_llm_module_token (llm-module),
+# get_vault_secrets (Azure Blob) and fetch_search_indexer_secrets (the Azure
+# AI Search indexer), never cached.
 
 vault_put_policy "content-external-policy" \
 'path "secret/data/content-external/*" { capabilities = ["read"] }
@@ -254,5 +255,12 @@ write_placeholder() {
 write_placeholder "content-external/llm_module" '{"token":"REPLACE_ME"}'
 write_placeholder "blob/connections/azure_blob/content" \
     '{"account_url":"https://REPLACE_ME.blob.core.windows.net","account_key":"REPLACE_ME"}'
+# The Azure AI Search indexer over the content container: the service's name
+# (not its URL), the indexer's name, and an admin key (a query key cannot run
+# an indexer). Read by exporter/api/config.py:fetch_search_indexer_secrets,
+# only when AZURE_SEARCH_VAULT_SECRET_PATH points here; already covered by
+# content-external-policy's content-external/*.
+write_placeholder "content-external/azure_search" \
+    '{"service_name":"REPLACE_ME","indexer_name":"REPLACE_ME","admin_key":"REPLACE_ME"}'
 
 echo "=== Vault init complete ==="

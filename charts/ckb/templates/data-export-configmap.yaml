@@ -1,0 +1,9 @@
+{{- if .Values.dataExport.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.dataExport.nameOverride | default "data-export" }}-config
+data:
+  constants.ini: |-
+{{ .Files.Get "constants.ini" | indent 4 }}
+{{- end }}

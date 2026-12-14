@@ -68,6 +68,7 @@ from exporter.services.operations import (
     run_operation,
 )
 from exporter.services.run_state import utc_now_iso
+from exporter.services.search_indexer import IndexerTrigger
 from exporter.sinks.base import ContentSink
 
 __all__ = ["DeletionDrain", "NoManifestToDrainError"]
@@ -78,6 +79,14 @@ logger = logging.getLogger(__name__)
 class NoManifestToDrainError(RuntimeError):
     """No committed manifest, so no pending delete can be re-checked
     against what is live. Fail closed rather than delete blind."""
+
+
+def _drain_changed(report: DrainReport) -> bool:
+    """Whether the search index has something to catch up on: a document
+    deleted, or a real drain that failed and may have deleted some first."""
+    if report.outcome == "failed":
+        return not report.dry_run
+    return report.deleted > 0
 
 
 class DeletionDrain:
@@ -91,6 +100,7 @@ class DeletionDrain:
         work_dir: Path,
         state: OperationStateStore | None = None,
         clock: Callable[[], str] = utc_now_iso,
+        indexer: IndexerTrigger | None = None,
     ) -> None:
         if manifests.sink_id != sink.sink_id:
             raise ValueError(
@@ -101,6 +111,7 @@ class DeletionDrain:
         self._work_dir = work_dir
         self._state = state
         self._clock = clock
+        self._indexer = indexer
 
     @property
     def agency_id(self) -> str:
@@ -132,6 +143,8 @@ class DeletionDrain:
             on_busy=lambda: report("busy"),
             on_error=lambda exc: report("failed", error_type=type(exc).__name__),
             state=self._state,
+            indexer=self._indexer,
+            changed=_drain_changed,
         )
 
     def _drain(

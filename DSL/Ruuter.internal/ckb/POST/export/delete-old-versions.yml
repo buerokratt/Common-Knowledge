@@ -1,0 +1,98 @@
+declaration:
+  call: declare
+  version: 0.1
+  description: "Delete a table's old row versions updated before the export boundary, for data-export"
+  method: post
+  accepts: json
+  returns: json
+  namespace: export
+  allowlist:
+    body:
+      - field: table
+        type: string
+        description: "agency, source, source_file, source_run_page or source_run_report"
+      - field: exportBoundary
+        type: string
+        description: "The ISO-8601 timestamp the export used"
+
+# data-export reaches CKB only through Ruuter-internal, never Postgres or Resql
+# directly (#494). It calls this after writing the table's .csv.gz archive.
+#
+# `table` picks one of five fixed Resql queries; anything else is rejected.
+#
+#   a param missing                 -> 400 "missing_param: <name>"
+#   table not one of the five       -> 400 "unknown_table"
+#   Resql answers with any non-2xx  -> 502 {error: resql_error}
+#   Resql unreachable or timed out  -> 500, null body: Ruuter aborts the flow
+
+extractRequestData:
+  assign:
+    table: ${incoming.body.table}
+    exportBoundary: ${incoming.body.exportBoundary}
+  next: checkParams
+
+checkParams:
+  switch:
+    - condition: ${!table}
+      next: returnMissingTable
+    - condition: ${!exportBoundary}
+      next: returnMissingExportBoundary
+  next: checkTable
+
+checkTable:
+  switch:
+    - condition: ${["agency", "source", "source_file", "source_run_page", "source_run_report"].includes(table)}
+      next: deleteOldVersions
+  next: returnUnknownTable
+
+deleteOldVersions:
+  call: http.post
+  args:
+    url: "[#CKB_RESQL]/export/delete_old_${table}_versions"
+    headers:
+      type: json
+    body:
+      export_boundary: ${exportBoundary}
+  timeout: 25000
+  limit: 8192
+  logging:
+    request: false
+    response: false
+  result: res
+  error: assignUpstreamError
+  next: checkStatus
+
+checkStatus:
+  switch:
+    - condition: ${200 <= res.response.statusCodeValue && res.response.statusCodeValue < 300}
+      next: returnSuccess
+  next: assignUpstreamError
+
+assignUpstreamError:
+  assign:
+    upstreamError: { "error": "resql_error", "query": "export/delete_old_${table}_versions", "upstreamStatus": "${res.response.statusCodeValue}" }
+  next: returnUpstreamError
+
+returnUpstreamError:
+  return: ${upstreamError}
+  status: 502
+  next: end
+
+returnMissingTable:
+  return: "missing_param: table"
+  status: 400
+  next: end
+
+returnMissingExportBoundary:
+  return: "missing_param: exportBoundary"
+  status: 400
+  next: end
+
+returnUnknownTable:
+  return: "unknown_table"
+  status: 400
+  next: end
+
+returnSuccess:
+  return: ${res.response.body}
+  next: end

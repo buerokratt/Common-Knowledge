@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from exporter.api.config import Settings
-from exporter.core import ids
+from exporter.core import constants, ids
 from exporter.core.constants import (
     CHUNK_PROFILES,
     CHUNKER_VERSION,
@@ -27,7 +27,7 @@ from exporter.core.constants import (
 from exporter.core.ids import (
     chunker_fingerprint,
     document_chunk_key,
-    document_metadata_key,
+    legacy_manifest_key,
     make_chunk_id,
     manifest_key,
     pending_deletions_key,
@@ -169,11 +169,10 @@ def test_version_bump_changes_the_fingerprint(
 
 
 def test_key_builders_fill_the_templates() -> None:
-    assert manifest_key("content", "a1") == "content/agencies/a1/manifest.json"
     assert (
-        document_metadata_key("content", "a1", "d1")
-        == "content/agencies/a1/documents/d1/metadata.json"
+        manifest_key("content", "a1") == "content/_control/manifests/a1/manifest.json"
     )
+    assert legacy_manifest_key("content", "a1") == "content/agencies/a1/manifest.json"
     assert (
         document_chunk_key("content", "a1", "d1", 7)
         == "content/agencies/a1/documents/d1/chunks/00007.json"
@@ -191,24 +190,54 @@ def test_chunk_keys_sort_in_ordinal_order() -> None:
     assert keys == sorted(keys)
 
 
-def test_metadata_and_chunks_own_disjoint_key_spaces() -> None:
-    chunk_dir = document_chunk_key("p", "a", "d", 0).rsplit("/", 1)[0] + "/"
-    assert not document_metadata_key("p", "a", "d").startswith(chunk_dir)
+def test_a_document_has_no_metadata_blob_template() -> None:
+    """Every chunk blob carries its document's record, because a blob
+    indexer cannot join two blobs; a metadata blob beside the chunks would
+    be indexed as a document of its own. No builder means nothing can
+    write one."""
+    templates = {
+        name: value
+        for name, value in vars(constants).items()
+        if name.endswith("_KEY_TEMPLATE")
+    }
+    assert not any("metadata" in value for value in templates.values())
+    assert not hasattr(ids, "document_metadata_key")
 
 
 def test_a_multi_segment_prefix_is_accepted() -> None:
-    assert manifest_key("ckb/content", "a1") == "ckb/content/agencies/a1/manifest.json"
+    assert (
+        manifest_key("ckb/content", "a1")
+        == "ckb/content/_control/manifests/a1/manifest.json"
+    )
+
+
+def test_only_chunk_keys_are_under_agencies() -> None:
+    """`{prefix}/agencies/` is the Azure AI Search data source: anything else
+    there is indexed as a junk search document. The legacy manifest key is
+    the one exception, read only to migrate it out."""
+    agencies = "content/agencies/"
+    assert document_chunk_key("content", "a1", "d1", 0).startswith(agencies)
+    assert not manifest_key("content", "a1").startswith(agencies)
+    assert not pending_deletions_key("content", "r1").startswith(agencies)
+    assert legacy_manifest_key("content", "a1").startswith(agencies)
 
 
 @pytest.mark.parametrize(
     "builder",
     [
         lambda v: manifest_key("p", v),
-        lambda v: document_metadata_key("p", "a", v),
+        lambda v: legacy_manifest_key("p", v),
+        lambda v: document_chunk_key("p", "a", v, 0),
         lambda v: document_chunk_key("p", v, "d", 0),
         lambda v: pending_deletions_key("p", v),
     ],
-    ids=["manifest-agency", "metadata-document", "chunk-agency", "deletions-run"],
+    ids=[
+        "manifest-agency",
+        "legacy-manifest-agency",
+        "chunk-document",
+        "chunk-agency",
+        "deletions-run",
+    ],
 )
 @pytest.mark.parametrize("bad", ["", ".", "..", "../x", "a/b"])
 def test_key_builders_refuse_a_bad_id_segment(
@@ -224,6 +253,8 @@ def test_key_builders_refuse_a_bad_id_segment(
 def test_key_builders_refuse_a_bad_prefix(bad: str) -> None:
     with pytest.raises(ValueError):
         manifest_key(bad, "a1")
+    with pytest.raises(ValueError):
+        legacy_manifest_key(bad, "a1")
 
 
 @pytest.mark.parametrize("bad", [-1, MAX_CHUNK_ORDINAL + 1, True, 1.0])
