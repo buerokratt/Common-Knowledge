@@ -22,8 +22,9 @@ declaration:
 # job; while it is stopped, no hourly job runs at all. Starting it when it is
 # already running changes nothing, so calling this again is harmless.
 #
-# If content-external cannot be reached, Ruuter fails this flow (HTTP 500);
-# its own poll still follows the toggle.
+# If content-external cannot be reached, Ruuter fails this flow (HTTP 300 from
+# the published Ruuter image the chart runs, 500 from a local build); its own
+# poll still follows the toggle.
 #
 # Returns the gate's answer, { status, run, reason, operation, domain }.
 

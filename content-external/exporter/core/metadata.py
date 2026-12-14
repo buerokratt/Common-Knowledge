@@ -53,8 +53,9 @@ between composed and decomposed forms, the cost is one metadata_changed,
 which is a small write and does not re-chunk.
 
 The record (C4) is built once, here, and both destinations take it as is.
-Neither builds its own shape. record_identity() is the identifying subset
-repeated on each chunk. ascii_identity() (C6) is the subset that is safe for
+Neither builds its own shape. The object-store sink repeats the whole record
+on every chunk blob. record_identity() is the identifying subset, for a
+destination that repeats less. ascii_identity() (C6) is the subset that is safe for
 a transport field limited to ASCII. Each destination enforces its own
 transport limits; this module only guarantees that the safe subset is the
 only thing it offers for that purpose.

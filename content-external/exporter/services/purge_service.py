@@ -65,6 +65,7 @@ from exporter.services.operations import (
     run_operation,
 )
 from exporter.services.run_state import utc_now_iso
+from exporter.services.search_indexer import IndexerTrigger
 from exporter.sinks.base import ContentSink, NotSupported, StoreError
 from exporter.stores.base import DeleteOutcome
 
@@ -81,6 +82,15 @@ class NoManifestToPurgeError(RuntimeError):
     never read as an empty one (C9)."""
 
 
+def _purge_changed(report: PurgeReport) -> bool:
+    """Whether the search index has something to catch up on: a document or
+    the agency's residue deleted, or a purge that failed and may have
+    deleted some first."""
+    if report.outcome == "failed":
+        return True
+    return report.deleted > 0 or report.residue == "deleted"
+
+
 class Purger:
     """Purges one agency from one sink."""
 
@@ -93,6 +103,7 @@ class Purger:
         work_dir: Path,
         state: OperationStateStore | None = None,
         clock: Callable[[], str] = utc_now_iso,
+        indexer: IndexerTrigger | None = None,
     ) -> None:
         if manifests.sink_id != sink.sink_id:
             raise ValueError(
@@ -104,6 +115,7 @@ class Purger:
         self._work_dir = work_dir
         self._state = state
         self._clock = clock
+        self._indexer = indexer
 
     @property
     def agency_id(self) -> str:
@@ -139,6 +151,8 @@ class Purger:
             on_busy=lambda: report("busy"),
             on_error=lambda exc: report("failed", error_type=type(exc).__name__),
             state=self._state,
+            indexer=self._indexer,
+            changed=_purge_changed,
         )
 
     def _purge(self, run_id: str, *, report: Callable[..., PurgeReport]) -> PurgeReport:

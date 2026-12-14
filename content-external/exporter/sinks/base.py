@@ -86,7 +86,8 @@ class SinkCapabilities:
     supports_batch_delete: bool
     # True when the transport itself makes a document all-or-nothing. False
     # does NOT mean the F3 guarantee is absent — the object-store sink meets
-    # it by write order instead.
+    # it by write order instead (chunk 00000, which carries the record,
+    # first).
     atomic_per_document: bool
     supports_agency_scoped_delete: bool
     # F16. The most documents this destination should take in parallel. The
@@ -101,6 +102,12 @@ class SinkCapabilities:
     # coordinator then refuses a pending re-chunk unless the operator passed
     # --accept-rechunk, which the cron path cannot.
     rechunk_requires_ack: bool = False
+    # True when the destination holds no record of its own: every chunk
+    # carries the document's record (the object-store sink, whose blobs a
+    # blob indexer reads one at a time and cannot join). A document with no
+    # chunks then leaves no footprint at all, so reconcile must not read its
+    # absence as drift.
+    record_in_chunks: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.max_concurrency, bool) or self.max_concurrency < 1:
@@ -157,7 +164,9 @@ class DocumentProbe:
     states, when a listing read it (`list_documents`); None otherwise. It is
     what J5's tail rule measures against "without a manifest": the record is
     written before its chunks (F3), so it is the newest count the destination
-    holds, even when the manifest is behind it.
+    holds, even when the manifest is behind it. On a sink whose record lives
+    in its chunks (`record_in_chunks`), "the record" is chunk 00000, which is
+    written first and deleted last for exactly this reason.
     """
 
     document_id: str
@@ -391,6 +400,33 @@ class ContentSink(ABC):
         self._require(self.capabilities.can_list, "can_list")
         return self._list_documents()
 
+    def legacy_record_documents(self) -> frozenset[str]:
+        """The documents that still hold a record object from an earlier
+        layout of this destination, which a reader of the destination would
+        take for content of its own.
+
+        The object-store sink once wrote `documents/<id>/metadata.json` beside
+        record-less chunks; a blob indexer indexes that file as a junk search
+        document and cannot join it to the chunks. The coordinator republishes
+        each document named here, so its chunks carry the record, then removes
+        the legacy object (`remove_legacy_records`). A sink that never had an
+        earlier layout finds none, which is the default. A sink that had one
+        but cannot look raises NotSupported: an empty answer means "listed,
+        and found none", which the coordinator records as verified."""
+        return self._legacy_record_documents()
+
+    def remove_legacy_records(self, document_ids: Sequence[str]) -> DeleteOutcome[str]:
+        """Remove the legacy record object of each document, and nothing
+        else: never a chunk. Duplicates are reported once; empty input does
+        nothing; a document the sink forgot to report is recorded as failed.
+        A document with no legacy record left reports `missing`."""
+        requested = tuple(dict.fromkeys(document_ids))
+        if not requested:
+            return DeleteOutcome()
+        return account_for_requested(
+            requested, self._remove_legacy_records(requested), reporter=self._reporter
+        )
+
     # -- sink hooks --------------------------------------------------------
 
     @abstractmethod
@@ -442,6 +478,19 @@ class ContentSink(ABC):
         raise NotSupported(
             f"{self._reporter} declares can_list but does not list documents"
         )
+
+    def _legacy_record_documents(self) -> frozenset[str]:
+        """Documents holding a legacy record object. A sink with no earlier
+        layout has none."""
+        return frozenset()
+
+    def _remove_legacy_records(
+        self, document_ids: tuple[str, ...]
+    ) -> DeleteOutcome[str]:
+        """Remove de-duplicated, non-empty `document_ids`' legacy record
+        objects. Only reached for documents `_legacy_record_documents` named,
+        so a sink with no earlier layout refuses."""
+        raise NotSupported(f"{self._reporter} has no legacy record objects")
 
     # -- helpers -----------------------------------------------------------
 

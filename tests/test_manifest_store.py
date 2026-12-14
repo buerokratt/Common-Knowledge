@@ -8,6 +8,7 @@ import dataclasses
 import json
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,11 @@ from exporter.core.constants import (
     MANIFEST_DOCUMENT_SCHEMA_VERSION,
     MANIFEST_SCHEMA_VERSION,
 )
-from exporter.core.ids import manifest_key, pending_deletions_key
+from exporter.core.ids import (
+    legacy_manifest_key,
+    manifest_key,
+    pending_deletions_key,
+)
 from exporter.core.schemas import Manifest, ManifestDocumentEntry
 from exporter.services.manifest_store import (
     JOURNAL_CONTENT_TYPE,
@@ -30,7 +35,7 @@ from exporter.services.manifest_store import (
 )
 from exporter.stores import factory
 from exporter.stores.azure_blob_store import AzureBlobStore
-from exporter.stores.base import ExternalStoreClient, StoreError
+from exporter.stores.base import ExternalStoreClient, StoreError, StoreObject
 from exporter.stores.factory import StoreConnection, build_manifest_store_client
 from exporter.stores.local_store import LocalFileStore
 from exporter.stores.s3_store import S3Store
@@ -38,6 +43,7 @@ from exporter.stores.s3_store import S3Store
 AGENCY = "agency-1"
 PREFIX = "content"
 KEY = manifest_key(PREFIX, AGENCY)
+LEGACY_KEY = legacy_manifest_key(PREFIX, AGENCY)
 
 
 def _entry(**overrides: object) -> ManifestDocumentEntry:
@@ -129,12 +135,14 @@ def test_an_estonian_value_round_trips_readably() -> None:
 
 
 def test_commit_is_exactly_one_put_and_nothing_else() -> None:
-    """F6: the single commit point. No read-modify-write, no second object."""
+    """F6: the single commit point. No read-modify-write, no second object.
+    The one extra call is the TEMPORARY best-effort delete of the legacy key,
+    after the put (see the legacy-fallback tests below)."""
     store, client = _store()
 
     store.commit(_manifest())
 
-    assert client.calls == [("put", KEY)]
+    assert client.calls == [("put", KEY), ("delete", (LEGACY_KEY,))]
     assert list(client.objects) == [KEY]
 
 
@@ -583,6 +591,171 @@ def test_the_sink_id_is_returned_not_judged() -> None:
 
     assert loaded is not None
     assert loaded.sink_id == "llm_module"
+
+
+# --------------------------------------------------------------------------
+# TEMPORARY legacy fallback — the manifest moved out of agencies/, the Azure
+# AI Search data source. A manifest at the old key is moved, fail-closed.
+# --------------------------------------------------------------------------
+
+
+def _committed_bytes() -> bytes:
+    store, client = _store()
+    store.commit(_manifest())
+    return client.objects[KEY].payload
+
+
+def _legacy_only(client: InMemoryStore) -> bytes:
+    """A manifest where every build before the move wrote it, and none at the
+    new key."""
+    raw = _committed_bytes()
+    client.put_bytes(LEGACY_KEY, raw)
+    client.calls.clear()
+    return raw
+
+
+def test_the_manifest_key_is_outside_agencies() -> None:
+    assert KEY == "content/_control/manifests/agency-1/manifest.json"
+    assert not KEY.startswith("content/agencies/")
+    assert LEGACY_KEY == "content/agencies/agency-1/manifest.json"
+
+
+def test_a_legacy_manifest_is_moved_to_the_new_key() -> None:
+    store, client = _store()
+    raw = _legacy_only(client)
+
+    loaded = store.load(AGENCY)
+
+    assert loaded == _manifest()
+    assert client.objects[KEY].payload == raw
+    assert LEGACY_KEY not in client.objects
+    assert client.calls == [
+        ("get", KEY),
+        ("get", LEGACY_KEY),
+        ("put", KEY),
+        ("delete", (LEGACY_KEY,)),
+    ]
+
+
+def test_the_new_key_wins_and_the_legacy_key_is_not_read() -> None:
+    store, client = _store()
+    store.commit(_manifest(document_count=7))
+    client.put_bytes(LEGACY_KEY, _committed_bytes())
+    client.calls.clear()
+
+    loaded = store.load(AGENCY)
+
+    assert loaded is not None
+    assert loaded.document_count == 7
+    assert client.calls == [("get", KEY)]
+
+
+def test_no_manifest_at_either_key_is_a_first_run() -> None:
+    store, client = _store()
+
+    assert store.load(AGENCY) is None
+    assert client.calls == [("get", KEY), ("get", LEGACY_KEY)]
+    assert client.objects == {}
+
+
+def test_an_unreadable_legacy_manifest_is_refused_and_left_in_place() -> None:
+    store, client = _store()
+    client.put_bytes(LEGACY_KEY, b"not json")
+
+    with pytest.raises(ManifestUnreadable) as excinfo:
+        store.load(AGENCY)
+
+    assert LEGACY_KEY in str(excinfo.value)
+    assert list(client.objects) == [LEGACY_KEY]
+
+
+def test_a_legacy_manifest_for_another_agency_is_refused() -> None:
+    store, client = _store()
+    document = _committed_json()
+    document["agency_id"] = "agency-2"
+    client.put_bytes(LEGACY_KEY, json.dumps(document).encode())
+
+    with pytest.raises(ManifestUnreadable, match="different agency"):
+        store.load(AGENCY)
+    assert list(client.objects) == [LEGACY_KEY]
+
+
+def test_a_store_error_on_the_legacy_key_propagates() -> None:
+    """D20 at the fallback too: an outage is not an absence."""
+    client = InMemoryStore(fail_keys=[LEGACY_KEY])
+    store = ManifestStore(client, prefix=PREFIX)
+
+    with pytest.raises(StoreError) as excinfo:
+        store.load(AGENCY)
+    assert not isinstance(excinfo.value, ManifestUnreadable)
+
+
+class _NewKeyPutFails(InMemoryStore):
+    """Reads of the new key succeed (it is absent); writing it fails."""
+
+    def _put_bytes(
+        self,
+        key: str,
+        payload: bytes,
+        *,
+        content_type: str,
+        metadata: Mapping[str, str],
+    ) -> StoreObject:
+        if key == KEY:
+            raise StoreError("injected put failure")
+        return super()._put_bytes(
+            key, payload, content_type=content_type, metadata=metadata
+        )
+
+
+def test_a_failed_move_propagates_and_keeps_the_legacy_manifest() -> None:
+    client = _NewKeyPutFails()
+    raw = _legacy_only(client)
+    store = ManifestStore(client, prefix=PREFIX)
+
+    with pytest.raises(StoreError, match="injected put failure"):
+        store.load(AGENCY)
+    assert client.objects[LEGACY_KEY].payload == raw
+    assert KEY not in client.objects
+
+
+def test_a_failed_legacy_delete_still_loads_and_the_next_commit_retries(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client = InMemoryStore(fail_delete_keys=[LEGACY_KEY])
+    _legacy_only(client)
+    store = ManifestStore(client, prefix=PREFIX)
+
+    loaded = store.load(AGENCY)
+
+    assert loaded == _manifest()
+    assert KEY in client.objects
+    assert LEGACY_KEY in client.objects
+    assert "was not deleted" in caplog.text
+
+    assert store.load(AGENCY) == _manifest()  # the new key wins from now on
+    client.fail_delete_keys.clear()
+    store.commit(_manifest())
+    assert LEGACY_KEY not in client.objects
+
+
+def test_a_store_that_cannot_delete_still_moves_and_warns_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client = InMemoryStore(
+        capabilities=dataclasses.replace(InMemoryStore().capabilities, can_delete=False)
+    )
+    _legacy_only(client)
+    store = ManifestStore(client, prefix=PREFIX)
+
+    assert store.load(AGENCY) == _manifest()
+    assert KEY in client.objects
+    assert "cannot delete" in caplog.text
+    caplog.clear()
+
+    store.commit(_manifest())
+    assert "legacy" not in caplog.text
+    assert not any(verb == "delete" for verb, _ in client.calls)
 
 
 # --------------------------------------------------------------------------

@@ -144,9 +144,10 @@ class Chunk:
 @dataclass(frozen=True)
 class DocumentRecord:
     """The canonical document record. Built once, sink-agnostic: the
-    object-store sink serialises this as metadata.json; the llm-module sink
-    carries the same fields on the document envelope. Neither sink
-    constructs its own shape.
+    object-store sink repeats every field of it on each chunk blob (there is
+    no separate metadata blob: a blob indexer cannot join two); the
+    llm-module sink carries the same fields on the document envelope.
+    Neither sink constructs its own shape.
     """
 
     document_id: str
@@ -304,6 +305,18 @@ class RunReport:
     # no metadata-only merge (L8): a cheap path that became an expensive one,
     # reported rather than hidden.
     metadata_full_repush_count: int = 0
+    # The earlier object-store layout (record-less chunks beside a
+    # metadata.json per document), migrated by this run: documents
+    # republished so every chunk carries the record (also counted in
+    # content_changed_count), and legacy metadata.json objects removed. Both
+    # stay 0 once the destination is migrated, and on every other sink.
+    legacy_layout_republished_count: int = 0
+    legacy_records_removed_count: int = 0
+    # Documents still in the earlier layout after this run: a republish that
+    # did not land (a row in review, a document a guard holds) or a removal
+    # that failed. Non-zero on an `unchanged` run too, when only documents
+    # already waiting are left; their ids are in the run's WARNING log line.
+    legacy_layout_waiting_count: int = 0
 
     # Citation cross-checks (C2): documents cited from source_file.url
     # because the sidecar's source_url was unusable, and documents whose two
@@ -367,6 +380,11 @@ class RunReport:
     rechunk: str | None = None
     # How the run was asked for: --accept-rechunk (L18).
     accepted_rechunk: bool = False
+    # After the work, still under the lock: whether the search index over
+    # the destination was asked to catch up. "disabled", "not_needed",
+    # "pending", "triggered", "already_running" or "failed"; the last two
+    # stay pending and the next run asks again. Never changes the outcome.
+    indexer_trigger: str = "disabled"
 
     def __post_init__(self) -> None:
         _freeze_fields(self, "skipped_reasons", "upsert_outcomes", "publish_failures")

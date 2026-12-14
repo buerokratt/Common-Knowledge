@@ -71,16 +71,32 @@ DEFAULT_CHUNK_PROFILE = "azure_native"
 # file. {prefix} is CONTENT_EXTERNAL_PREFIX, supplied by the caller, not
 # baked in here — it is deployment config, not an invariant.
 #
-# metadata.json sits beside chunks/, not inside it, so the two publish
-# stages (metadata-only vs. content-and-chunks) own disjoint key spaces
-# and either can be replayed alone. Keys are addressed by ordinal, not by
-# chunk_id, because ordinal -> id is a pure function while id -> ordinal
-# is not — this is what lets the orphan sweep list a prefix and drop
-# every ordinal >= the current chunk_count without needing a manifest.
-MANIFEST_BLOB_KEY_TEMPLATE = "{prefix}/agencies/{agency_id}/manifest.json"
-DOCUMENT_METADATA_BLOB_KEY_TEMPLATE = (
-    "{prefix}/agencies/{agency_id}/documents/{document_id}/metadata.json"
-)
+# A document is its chunks and nothing else: there is no separate metadata
+# blob. A blob indexer (Azure AI Search) reads one blob as one search
+# document and cannot join two, so every chunk blob carries the document's
+# whole record, and a metadata blob beside the chunks would only be indexed
+# as a junk document of its own. Chunk 00000 stands in for the record where
+# the layout needs one (written first, deleted last, read for chunk_count).
+# Keys are addressed by ordinal, not by chunk_id, because ordinal -> id is a
+# pure function while id -> ordinal is not — this is what lets the orphan
+# sweep list a prefix and drop every ordinal >= the current chunk_count
+# without needing a manifest.
+#
+# NOTHING BUT CHUNK BLOBS UNDER {prefix}/agencies/. The Azure AI Search
+# indexer's data source is that whole folder: the agency_id is not known
+# until the agency is created in the backoffice, so the data source cannot
+# name it. Anything else there is indexed as a junk search document, so the
+# manifest lives under {prefix}/_control/, beside the deletion journals.
+#
+# TEMPORARY. Once the Search resources are created together with the agency,
+# the data source can name {prefix}/agencies/{agency_id}/documents/ and the
+# manifest can move back. That revert restores the legacy template as
+# MANIFEST_BLOB_KEY_TEMPLATE and deletes LEGACY_MANIFEST_BLOB_KEY_TEMPLATE,
+# legacy_manifest_key() and ManifestStore's legacy fallback.
+MANIFEST_BLOB_KEY_TEMPLATE = "{prefix}/_control/manifests/{agency_id}/manifest.json"
+# Where every build before the move wrote the manifest. Read only by
+# ManifestStore's migration fallback, which moves it to the key above.
+LEGACY_MANIFEST_BLOB_KEY_TEMPLATE = "{prefix}/agencies/{agency_id}/manifest.json"
 DOCUMENT_CHUNK_BLOB_KEY_TEMPLATE = (
     "{prefix}/agencies/{agency_id}/documents/{document_id}/chunks/{ordinal:05d}.json"
 )

@@ -100,6 +100,14 @@ class LastRun:
     # re-chunk by hand, so it is the one worth alerting on — and a `busy` or
     # pre-coordinator `failed` record carries it forward rather than clear it.
     rechunk: str | None = None
+    # Whether the search index was asked to catch up, as the run line's
+    # `indexer_trigger=`. None when the recorder did not say: a record from
+    # before this field, or a failure reported before the coordinator ran.
+    indexer_trigger: str | None = None
+    # Documents still in the earlier object-store layout after the run (a
+    # republish that did not land, or a removal that failed), as the run
+    # line's `legacy_layout_waiting=`. 0 once migrated and on every other sink.
+    legacy_layout_waiting_count: int = 0
 
 
 def _optional_bool(value: object) -> bool | None:
@@ -152,6 +160,8 @@ class RunStateStore:
         stale_sweep: str | None = None,
         stale_swept_count: int = 0,
         rechunk: str | None = None,
+        indexer_trigger: str | None = None,
+        legacy_layout_waiting_count: int = 0,
     ) -> LastRun:
         """Persist a terminal outcome, maintaining the consecutive counters.
 
@@ -185,6 +195,8 @@ class RunStateStore:
                 stale_sweep=stale_sweep,
                 stale_swept_count=stale_swept_count,
                 rechunk=rechunk,
+                indexer_trigger=indexer_trigger,
+                legacy_layout_waiting_count=legacy_layout_waiting_count,
             )
 
     @contextmanager
@@ -235,6 +247,8 @@ class RunStateStore:
         stale_sweep: str | None,
         stale_swept_count: int,
         rechunk: str | None,
+        indexer_trigger: str | None,
+        legacy_layout_waiting_count: int,
     ) -> LastRun:
         # Parsed afresh, not through read()'s cache: the cache is keyed on
         # (mtime, size), and two records of the same size written within the
@@ -284,6 +298,8 @@ class RunStateStore:
             stale_sweep=stale_sweep,
             stale_swept_count=stale_swept_count,
             rechunk=rechunk,
+            indexer_trigger=indexer_trigger,
+            legacy_layout_waiting_count=legacy_layout_waiting_count,
         )
         self._write(current)
         return current
@@ -353,6 +369,10 @@ class RunStateStore:
                 stale_sweep=_optional_str(raw.get("stale_sweep")),
                 stale_swept_count=int(raw.get("stale_swept_count", 0)),
                 rechunk=_optional_str(raw.get("rechunk")),
+                indexer_trigger=_optional_str(raw.get("indexer_trigger")),
+                legacy_layout_waiting_count=int(
+                    raw.get("legacy_layout_waiting_count", 0)
+                ),
             )
         except (KeyError, TypeError, ValueError):
             logger.warning("last-run record at %s is missing fields", self._path)

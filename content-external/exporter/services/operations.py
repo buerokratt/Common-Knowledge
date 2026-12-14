@@ -38,6 +38,7 @@ from exporter.core.redaction import sanitize_sensitive_text
 from exporter.core.schemas import to_json_dict
 from exporter.services.locking import run_lock
 from exporter.services.run_log import scrub_value
+from exporter.services.search_indexer import INDEXER_TRIGGER_DISABLED, IndexerTrigger
 
 __all__ = [
     "MAX_REPORTED_IDS",
@@ -105,6 +106,8 @@ class DrainReport:
     # repair (J5). The export never revisits ordinals the manifest did not
     # count; the next `reconcile --repair` finds them in its listing again.
     tails_left_to_reconcile: int = 0
+    # Whether the search index was asked to catch up (services/search_indexer.py).
+    indexer_trigger: str = INDEXER_TRIGGER_DISABLED
     # The candidates by id, up to MAX_REPORTED_IDS. JSON report only.
     candidate_ids: tuple[str, ...] = field(default=(), repr=False)
 
@@ -146,6 +149,8 @@ class ReconcileReport:
     # J5's repair, when asked for and the scope is full.
     tails_repaired: int = 0
     tails_unresolved: int = 0
+    # Whether the search index was asked to catch up (services/search_indexer.py).
+    indexer_trigger: str = INDEXER_TRIGGER_DISABLED
     # category -> up to MAX_REPORTED_IDS document ids. JSON report only.
     drift_ids: Mapping[str, tuple[str, ...]] = field(default_factory=dict, repr=False)
 
@@ -177,6 +182,8 @@ class PurgeReport:
     # deleted / missing / failed / deferred / not_supported / not_run.
     residue: str = "not_run"
     residual: str = "unverifiable"
+    # Whether the search index was asked to catch up (services/search_indexer.py).
+    indexer_trigger: str = INDEXER_TRIGGER_DISABLED
     # The documents left unresolved, up to MAX_REPORTED_IDS. JSON report only.
     unresolved_ids: tuple[str, ...] = field(default=(), repr=False)
 
@@ -290,13 +297,19 @@ def run_operation[R: (DrainReport, ReconcileReport, PurgeReport)](
     on_busy: Callable[[], R],
     on_error: Callable[[Exception], R],
     state: OperationStateStore | None,
+    indexer: IndexerTrigger | None = None,
+    changed: Callable[[R], bool] | None = None,
 ) -> R:
     """Run `body` under the whole-run lock (F2) and record what it came to.
 
     Held: `on_busy()`, having touched nothing. Any Exception from `body`, or
     a lock file that cannot be opened: `on_error(exc)`, logged by type and
     sanitised message, never a traceback (F13). Every outcome is stamped
-    with its duration, logged once and recorded once."""
+    with its duration, logged once and recorded once.
+
+    With an `indexer`, an operation that ran is followed, still under the
+    lock, by the search-indexer trigger: `changed(report)` says whether it
+    changed the destination. A `failed` one only marks the need."""
     started = time.perf_counter()
     report: R | None = None
     try:
@@ -307,6 +320,13 @@ def run_operation[R: (DrainReport, ReconcileReport, PurgeReport)](
                 except Exception as exc:
                     _log_failure(operation, run_id, exc)
                     report = on_error(exc)
+                if indexer is not None and changed is not None:
+                    outcome = indexer.after_run(
+                        run_id,
+                        changed=changed(report),
+                        committed=report.outcome != "failed",
+                    )
+                    report = replace(report, indexer_trigger=outcome)
                 # Recorded while the lock is held, as an export does.
                 report = _finish(operation, report, started, state)
                 return report
