@@ -29,24 +29,17 @@ Each microservice exposes its own API with auto-generated documentation:
 ## Authentication
 
 ### Login
+Login goes through GovSSO/TARA via the Authentication Layer (`http://localhost:3004/et/login`
+locally). After GovSSO returns, the Authentication Layer calls:
+
 ```http
-POST /ckb/auth/login
-Content-Type: application/json
-
-{
-  "username": "string",
-  "password": "string"
-}
+GET /ckb/auth/tara/login
+Cookie: JWTTOKEN=eyJ...
 ```
 
-**Response:**
-```json
-{
-  "access_token": "eyJ...",
-  "token_type": "bearer",
-  "expires_in": 3600
-}
-```
+It looks up the user by personal ID code and returns the session JWT, also set as the
+`customJwtCookie` cookie. If the user does not exist or has no role, it returns HTTP 401.
+See the README for the local GovSSO-Mock setup.
 
 ### Using JWT Token
 ```http
@@ -696,11 +689,8 @@ Generate download URL for a file.
 ### Complete Workflow Example
 
 ```bash
-# 1. Login and get token
-TOKEN=$(curl -X POST http://localhost:8080/ckb/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"username": "admin", "password": "password"}' \
-  | jq -r '.access_token')
+# 1. Log in through GovSSO (see README) and copy the customJwtCookie value
+TOKEN="<customJwtCookie value>"
 
 # 2. Create agency
 AGENCY_RESPONSE=$(curl -X POST http://localhost:8080/ckb/agency/add \
