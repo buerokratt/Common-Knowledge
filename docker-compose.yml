@@ -287,7 +287,7 @@ services:
       - server.port=8089
     volumes:
       - ./DSL/Ruuter.internal:/DSL
-      - ./constants.ini:/app/constants.ini
+      - ./constants.ini:/app/constants.ini:ro
     networks:
       - bykstack
     ports:
@@ -310,7 +310,7 @@ services:
       - application.externalAuthAllowed=
     volumes:
       - ./DSL/Ruuter:/DSL
-      - ./constants.ini:/app/constants.ini
+      - ./constants.ini:/app/constants.ini:ro
     ports:
       - 8086:8086
     networks:
@@ -325,9 +325,9 @@ services:
       - PORT=3005
       - CONTENT_FOLDER=/data
     volumes:
-      - ./DSL:/data
-      - ./DSL/DMapper/ckb/hbs:/workspace/app/views/ckb
-      - ./DSL/DMapper/ckb/js:/workspace/app/js/ckb
+      # Templates only.
+      - ./DSL/DMapper/ckb/hbs:/workspace/app/views/ckb:ro
+      - ./DSL/DMapper/ckb/js:/workspace/app/js/ckb:ro
     ports:
       - 3005:3005
     networks:
@@ -392,9 +392,9 @@ services:
     image: cron-manager
     # user: root # This root user is only for local development due to multi container mounted volume permissions
     volumes:
-      - ./DSL/CronManager:/DSL
-      - ./DSL/CronManagerScripts:/app/scripts
-      - ./constants.ini:/app/constants.ini
+      - ./DSL/CronManager:/DSL:ro
+      - ./DSL/CronManagerScripts:/app/scripts:ro
+      - ./constants.ini:/app/constants.ini:ro
     environment:
       - server.port=9010
     ports:
