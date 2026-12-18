@@ -405,7 +405,7 @@ services:
       - bykstack
 
   opensearch-node:
-    image: opensearchproject/opensearch:2.11.1
+    image: opensearchproject/opensearch:2.19.4
     container_name: opensearch-node
     environment:
       - node.name=opensearch-node
@@ -413,7 +413,12 @@ services:
       - discovery.type=single-node
       - bootstrap.memory_lock=true
       - "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"
+      # Development only, and reachable from this host only (ports below).
+      # Helm runs it with the security plugin (charts/ckb).
       - plugins.security.disabled=true
+      # Since 2.12 the demo setup refuses to start without an admin password,
+      # even with security disabled.
+      - DISABLE_INSTALL_DEMO_CONFIG=true
     ulimits:
       memlock:
         soft: -1

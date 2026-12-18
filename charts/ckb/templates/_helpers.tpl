@@ -324,6 +324,16 @@ sync is not configured.
 {{- end -}}
 {{- end -}}
 
+{{/* OpenSearch logins: Secret with the keys "admin-password" and "search-service-password". */}}
+{{- define "ckb.opensearch.authSecretName" -}}
+{{ .Values.opensearch.security.existingSecret | default (printf "%s-opensearch-auth" .Release.Name) }}
+{{- end -}}
+
+{{/* OpenSearch certificates: Secret with ca.crt, node.crt, node.key, admin.crt and admin.key. */}}
+{{- define "ckb.opensearch.tlsSecretName" -}}
+{{ .Values.opensearch.tls.existingSecret | default (printf "%s-opensearch-tls" .Release.Name) }}
+{{- end -}}
+
 {{/* RabbitMQ: Secret with the keys "username" and "password". */}}
 {{- define "ckb.rabbitmq.secretName" -}}
 {{- if .Values.rabbitmq.auth.create -}}
