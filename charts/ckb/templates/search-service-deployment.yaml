@@ -12,6 +12,11 @@ spec:
     metadata:
       labels:
         app: {{ .Values.searchService.nameOverride | default "search-service" }}
+      {{- if .Values.opensearch.enabled }}
+      annotations:
+        # Restarts it with OpenSearch's new CA when the certificates are made anew.
+        checksum/opensearch-certs: {{ include "ckb.opensearch.certInputs" . | sha256sum }}
+      {{- end }}
     spec:
       restartPolicy: {{ .Values.searchService.restartPolicy }}
       containers:

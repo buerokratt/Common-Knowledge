@@ -467,8 +467,10 @@ opensearch:
   #   existingSecret: a Secret with the keys ca.crt, node.crt, node.key,
   #   admin.crt and admin.key (PEM, keys in PKCS#1 or PKCS#8). node.crt must
   #   be valid for the Service name, admin.crt's subject is adminDn and
-  #   node.crt's is nodeDn. Otherwise the chart makes <release>-opensearch-tls
-  #   once, with its own CA, and keeps it on upgrades. Keeping it needs
+  #   node.crt's is nodeDn, each a single CN=<name> (OpenSearch would split a
+  #   DN with commas). Otherwise the chart makes <release>-opensearch-tls
+  #   once, with its own CA, and keeps it on upgrades unless the Service
+  #   name, namespace or a DN changes. Keeping it needs
   #   cluster access while rendering: Argo CD renders without it and would
   #   make new certificates on every sync, so there set existingSecret.
   tls:

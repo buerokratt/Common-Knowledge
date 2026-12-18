@@ -334,6 +334,15 @@ sync is not configured.
 {{ .Values.opensearch.tls.existingSecret | default (printf "%s-opensearch-tls" .Release.Name) }}
 {{- end -}}
 
+{{/*
+What OpenSearch's certificates must match: the Service name, the namespace
+and both DNs, or the existing Secret's name. The chart makes its own
+certificates anew, and restarts OpenSearch and search-service, when it changes.
+*/}}
+{{- define "ckb.opensearch.certInputs" -}}
+{{ .Values.opensearch.nameOverride | default "opensearch-node" }}|{{ .Release.Namespace }}|{{ .Values.opensearch.tls.nodeDn }}|{{ .Values.opensearch.tls.adminDn }}|{{ .Values.opensearch.tls.existingSecret }}
+{{- end -}}
+
 {{/* RabbitMQ: Secret with the keys "username" and "password". */}}
 {{- define "ckb.rabbitmq.secretName" -}}
 {{- if .Values.rabbitmq.auth.create -}}

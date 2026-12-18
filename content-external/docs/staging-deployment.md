@@ -677,10 +677,14 @@ also refuses the search trigger without `azure_blob` or without an `https://`
      ```
 
      The same call with `internalusers/admin` (and `"backend_roles":[]`)
-     changes admin's. If the admin password is lost: convert the admin key to
-     PKCS#8 (`openssl pkcs8 -topk8 -nocrypt -in admin.key`), copy it into
-     the pod, and load a new `internal_users.yml` with
-     `plugins/opensearch-security/tools/securityadmin.sh -f <file> -t internalusers -icl -nhnv -cacert config/certs/ca.crt -cert config/certs/admin.crt -key <pkcs8 key>`.
+     changes admin's. If the admin password is lost: the admin certificate
+     is not mounted in the pod, so take `admin.crt` and `admin.key` from the
+     `<release>-opensearch-tls` Secret (`kubectl get secret ... -o
+     jsonpath='{.data.admin\.key}' | base64 -d`), convert the key to PKCS#8
+     (`openssl pkcs8 -topk8 -nocrypt -in admin.key`), copy both into the pod
+     (`kubectl cp`, to `/tmp`), load a new `internal_users.yml` with
+     `plugins/opensearch-security/tools/securityadmin.sh -f <file> -t internalusers -icl -nhnv -cacert config/certs/ca.crt -cert /tmp/admin.crt -key /tmp/<pkcs8 key>`,
+     and delete both files from `/tmp` afterwards.
 
    - Never `--set` an item of `contentExternal.env`: Helm replaces the whole
      list, silently dropping `CONTENT_SINK` and `CHUNK_PROFILE`. Use

@@ -1,6 +1,19 @@
 {{- if .Values.opensearch.enabled }}
 {{- $name := .Values.opensearch.nameOverride | default "opensearch-node" }}
 {{- $config := "/usr/share/opensearch/config" }}
+{{- /* OpenSearch splits a list setting given as a string at each comma, so a
+  DN with several parts would become several DNs. */}}
+{{- range (list .Values.opensearch.tls.nodeDn .Values.opensearch.tls.adminDn) }}
+{{- if not (regexMatch "^CN=[^,=]+$" .) }}
+{{- fail (printf "opensearch.tls.nodeDn and adminDn must each be a single CN=<name>; got %q" .) }}
+{{- end }}
+{{- end }}
+{{- /* A values file from before may still carry plugins.security.disabled. */}}
+{{- range .Values.opensearch.env }}
+{{- if hasPrefix "plugins.security." .name }}
+{{- fail (printf "opensearch.env must not set %s: the chart sets the security plugin up" .name) }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -14,6 +27,8 @@ spec:
     metadata:
       labels:
         app: {{ $name }}
+      annotations:
+        checksum/opensearch-certs: {{ include "ckb.opensearch.certInputs" . | sha256sum }}
     spec:
       initContainers:
         # internal_users.yml with bcrypt hashes of the two passwords, made with
@@ -126,9 +141,18 @@ spec:
               mountPath: /usr/share/opensearch/data
           {{- end }}
       volumes:
+        # Not admin.crt and admin.key: whoever can exec into the pod would
+        # hold a certificate that overrides every security setting.
         - name: certs
           secret:
             secretName: {{ include "ckb.opensearch.tlsSecretName" . }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+              - key: node.crt
+                path: node.crt
+              - key: node.key
+                path: node.key
         - name: security-users
           emptyDir:
             medium: Memory
