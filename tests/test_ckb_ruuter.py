@@ -7,11 +7,13 @@ from typing import Any
 
 import pytest
 import requests
+from pydantic import SecretStr
 
 from exporter.services import ckb_ruuter
 from exporter.services.backoff import BackoffPolicy, is_retryable_ruuter_read
 from exporter.services.ckb_ruuter import (
     AGENCIES_PATH,
+    SERVICE_KEY_HEADER,
     WATERMARK_PATH,
     CkbReadError,
     get_rows,
@@ -65,9 +67,27 @@ def test_the_url_joins_the_base_and_the_flow_path(
         {
             "url": BASE.rstrip("/") + "/content-external/export-watermark",
             "params": {"agencyBaseId": "agency-1"},
+            "headers": {},
             "timeout": 9.0,
         }
     ]
+
+
+def test_the_service_key_is_sent_in_its_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _stub(monkeypatch, _response(200, b'{"response": []}'))
+    _read(service_key=SecretStr("k-123"))
+    assert calls[0]["headers"] == {SERVICE_KEY_HEADER: "k-123"}
+
+
+@pytest.mark.parametrize("service_key", [None, SecretStr("")])
+def test_no_service_key_sends_no_header(
+    monkeypatch: pytest.MonkeyPatch, service_key: SecretStr | None
+) -> None:
+    calls = _stub(monkeypatch, _response(200, b'{"response": []}'))
+    _read(service_key=service_key)
+    assert calls[0]["headers"] == {}
 
 
 @pytest.mark.parametrize(

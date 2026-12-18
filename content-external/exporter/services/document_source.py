@@ -148,6 +148,7 @@ class CkbDocumentSource(DocumentSource):
                 timeout=self._settings.ckb_query_timeout,
                 policy=self._backoff,
                 describe=f"CKB read {path}",
+                service_key=self._settings.content_external_service_key,
             )
         except CkbReadError as exc:
             raise DocumentSourceError(str(exc)) from exc

@@ -67,6 +67,7 @@ def ruuter_settings() -> Settings:
     return Settings(
         content_work_dir="/var/lib/content-external",
         ckb_ruuter_internal="http://ruuter.test/ckb",
+        content_external_service_key="ce-key",
         ckb_query_timeout=45.0,
         export_page_size=2,
         s3_endpoint_url="invalid://unused",
@@ -160,6 +161,7 @@ def test_enumeration_maps_every_column_without_reading(
             "afterBaseId": document_source.NIL_UUID,
             "pageSize": 2,
         },
+        "headers": {"x-ruuter-service-key": "ce-key"},
         "timeout": ruuter_settings.ckb_query_timeout,
     }
 
@@ -171,7 +173,11 @@ def _stub_pages(
     captured: list[dict[str, str | int]] = []
 
     def fake_get(
-        _url: str, *, params: dict[str, str | int], timeout: float
+        _url: str,
+        *,
+        params: dict[str, str | int],
+        headers: dict[str, str],
+        timeout: float,
     ) -> requests.Response:
         captured.append(params)
         page = next(remaining)
@@ -487,6 +493,7 @@ def test_watermark(
     assert captured == {
         "url": "http://ruuter.test/ckb/content-external/export-watermark",
         "params": {"agencyBaseId": AGENCY},
+        "headers": {"x-ruuter-service-key": "ce-key"},
         "timeout": ruuter_settings.ckb_query_timeout,
     }
 
