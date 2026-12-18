@@ -7,6 +7,10 @@ declaration:
   returns: json
   namespace: client
   allowlist:
+    headers:
+      - field: x-ruuter-service-key
+        type: string
+        description: "Service key of the calling service"
     params:
       - field: clientIds
         type: string
