@@ -179,7 +179,20 @@ const ScrapedFiles: FC = () => {
     queryFn: () => getScrapedFiles(queryParams),
     enabled: !!sourceId,
     keepPreviousData: true,
-    refetchInterval: (data: any) => (sourceData?.status === 'running' || (sourceData?.status === 'in_review' && (data?.total === 0 || data == null))) ? 5000 : false,
+    // A manual file refresh never marks the source "running", so also keep
+    // polling while any listed file is still being scraped or cleaned.
+    refetchInterval: (data: any) => {
+      const hasFileInProgress = data?.data?.some(
+        (file: ScrapedFile) =>
+          file.status === 'scraping' || file.status === 'cleaning'
+      );
+      return sourceData?.status === 'running' ||
+        (sourceData?.status === 'in_review' &&
+          (data?.total === 0 || data == null)) ||
+        hasFileInProgress
+        ? 5000
+        : false;
+    },
   });
 
   // Clear row selection when data changes (including page/page-size changes)
