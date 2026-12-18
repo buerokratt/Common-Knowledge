@@ -5,7 +5,6 @@ VAULT_ADDR="${VAULT_ADDR:-http://vault:8200}"
 UNSEAL_FILE="/vault/data/unseal-keys.json"
 RECOVERY_FILE="/vault/data/recovery-keys.json"
 INIT_TOKEN_FILE="/vault/data/init-token"
-INIT_FLAG="/vault/data/.initialized"
 CREDS="/agent/credentials"
 
 # The AppRoles vault-init hands credentials to: "<file prefix>:<role name>".
@@ -87,15 +86,21 @@ do_unseal() {
     echo "Unsealed"
 }
 
-# With auto-unseal Vault unseals itself through its seal (transit Vault or KMS).
+# With auto-unseal Vault unseals itself through its seal (transit Vault or KMS),
+# which after a reboot may itself still be starting. VAULT_UNSEAL_WAIT seconds.
 wait_auto_unseal() {
-    for i in $(seq 1 30); do
+    WAITED=0
+    while [ "$WAITED" -lt "${VAULT_UNSEAL_WAIT:-300}" ]; do
         if [ "$(curl -sf $CURL_TLS "$VAULT_ADDR/v1/sys/seal-status" | jq -r '.sealed')" = "false" ]; then
             return
         fi
-        sleep 1
+        if [ $((WAITED % 30)) -eq 0 ]; then
+            echo "Waiting for auto-unseal... (${WAITED}s)"
+        fi
+        sleep 2
+        WAITED=$((WAITED + 2))
     done
-    echo "Vault is still sealed. Check that it can reach its seal (config.prod.hcl)" >&2
+    echo "Vault is still sealed after ${WAITED}s. Check that it can reach its seal (config.prod.hcl)" >&2
     exit 1
 }
 
@@ -112,23 +117,77 @@ write_placeholder() {
     fi
 }
 
-# The root token sys/init wrote to a key file, or nothing.
-file_root_token() {
-    for FILE in "$UNSEAL_FILE" "$RECOVERY_FILE"; do
-        if [ -f "$FILE" ]; then
-            ROOT=$(jq -r '.root_token // empty' "$FILE")
-            if [ -n "$ROOT" ]; then
-                printf '%s' "$ROOT"
-                return
-            fi
-        fi
-    done
+# 200 when Vault accepts the token, 403 when it refuses it, else another code.
+token_status() {
+    curl -s $CURL_TLS -o /dev/null -w "%{http_code}" -H "X-Vault-Token: $1" \
+        "$VAULT_ADDR/v1/auth/token/lookup-self" || echo "000"
 }
 
 # Everything that needs the root token. Idempotent: it runs on first setup
 # and on any later start that has a root token (an install from before the
-# root token was revoked, or VAULT_BOOTSTRAP_TOKEN).
+# root token was revoked, or VAULT_BOOTSTRAP_TOKEN), so a changed policy or
+# AppRole in this file is applied by a run with VAULT_BOOTSTRAP_TOKEN.
 setup_with_root() {
+    # Enable KV v2
+    vault_post "/v1/sys/mounts/secret" '{"type":"kv","options":{"version":"2"}}' >/dev/null
+    echo "KV v2 enabled"
+
+    # Enable AppRole
+    vault_post "/v1/sys/auth/approle" '{"type":"approle"}' >/dev/null
+    echo "AppRole enabled"
+
+    # ── Policies ────────────────────────────────────────────────
+
+    vault_put_policy "gui-policy" \
+'path "secret/data/encryption/public_key" { capabilities = ["read"] }
+path "secret/metadata/encryption/public_key" { capabilities = ["read"] }
+path "secret/data/encryption/private_key" { capabilities = ["deny"] }
+path "secret/data/llm/*" { capabilities = ["deny"] }
+path "secret/data/embeddings/*" { capabilities = ["deny"] }'
+
+    vault_put_policy "cron-manager-policy" \
+'path "secret/data/encryption/public_key" { capabilities = ["read"] }
+path "secret/metadata/encryption/public_key" { capabilities = ["read"] }
+path "secret/data/encryption/private_key" { capabilities = ["read"] }
+path "secret/metadata/encryption/private_key" { capabilities = ["read"] }
+path "secret/data/llm/connections/*" { capabilities = ["create","read","update","delete"] }
+path "secret/metadata/llm/connections/*" { capabilities = ["read","list","delete"] }
+path "secret/data/embeddings/connections/*" { capabilities = ["create","read","update","delete"] }
+path "secret/metadata/embeddings/connections/*" { capabilities = ["read","list","delete"] }
+path "auth/token/lookup-self" { capabilities = ["read"] }'
+
+    vault_put_policy "llm-orchestration-policy" \
+'path "secret/data/llm/connections/*" { capabilities = ["read","list"] }
+path "secret/metadata/llm/connections/*" { capabilities = ["read","list"] }
+path "secret/data/embeddings/connections/*" { capabilities = ["read","list"] }
+path "secret/metadata/embeddings/connections/*" { capabilities = ["read","list"] }
+path "secret/data/encryption/*" { capabilities = ["deny"] }
+path "auth/token/lookup-self" { capabilities = ["read"] }'
+
+    vault_put_policy "cleaner-policy" \
+'path "secret/data/llm/connections/*" { capabilities = ["read","list"] }
+path "secret/metadata/llm/connections/*" { capabilities = ["read","list"] }
+path "secret/data/encryption/*" { capabilities = ["deny"] }
+path "auth/token/lookup-self" { capabilities = ["read"] }'
+
+    # ── AppRoles ─────────────────────────────────────────────────
+
+    vault_post "/v1/auth/approle/role/gui-service" \
+        '{"token_policies":["gui-policy"],"token_no_default_policy":true,"token_ttl":"15m","token_max_ttl":"1h","secret_id_ttl":"24h","secret_id_num_uses":0}' >/dev/null
+    vault_post "/v1/auth/approle/role/cron-manager-service" \
+        '{"token_policies":["cron-manager-policy"],"token_no_default_policy":true,"token_ttl":"30m","token_max_ttl":"8h","secret_id_ttl":"24h","secret_id_num_uses":0}' >/dev/null
+    vault_post "/v1/auth/approle/role/llm-orchestration-service" \
+        '{"token_policies":["llm-orchestration-policy"],"token_no_default_policy":true,"token_ttl":"1h","token_max_ttl":"24h","secret_id_ttl":"24h","secret_id_num_uses":0}' >/dev/null
+    vault_post "/v1/auth/approle/role/cleaner-service" \
+        '{"token_policies":["cleaner-policy"],"token_no_default_policy":true,"token_ttl":"1h","token_max_ttl":"4h","secret_id_ttl":"24h","secret_id_num_uses":0}' >/dev/null
+    echo "AppRoles created"
+
+    # ── Placeholder secret ───────────────────────────────────────
+
+    write_placeholder "llm/connections/azure_openai/cleaner" \
+        '{"api_key":"REPLACE_ME","endpoint":"https://REPLACE_ME.openai.azure.com/","deployment":"gpt-4o-mini","api_version":"2024-02-01"}'
+
+
     # ── content-external (Stage L, L11) ─────────────────────────
     # Its secret lives at content-external/*, NOT under llm/connections/*:
     # cleaner-policy and llm-orchestration-policy can read everything there,
@@ -191,6 +250,12 @@ path \"auth/approle/role/$RNAME/secret-id\" { capabilities = [\"update\"] }"
     echo "vault-init token created"
 
     # ── revoke the root token ───────────────────────────────────
+    # A VAULT_BOOTSTRAP_TOKEN not needed because a key file's token was used
+    # is revoked too: vault-init revokes the token it is given.
+    if [ -n "$VAULT_BOOTSTRAP_TOKEN" ] && [ "$VAULT_BOOTSTRAP_TOKEN" != "$TOKEN" ]; then
+        vault_post "/v1/auth/token/revoke" \
+            "$(jq -n --arg t "$VAULT_BOOTSTRAP_TOKEN" '{token: $t}')" >/dev/null
+    fi
     curl -sf $CURL_TLS -X POST -H "X-Vault-Token: $TOKEN" \
         "$VAULT_ADDR/v1/auth/token/revoke-self" >/dev/null
     for FILE in "$UNSEAL_FILE" "$RECOVERY_FILE"; do
@@ -212,169 +277,87 @@ if [ -z "$SEAL_TYPE" ]; then
     exit 1
 fi
 
-if [ ! -f "$INIT_FLAG" ]; then
-
+# ── initialise, only a Vault that is not ────────────────────────
+# Vault itself says whether it is initialised, so an interrupted first run,
+# or a lost vault-init-data volume, never leads to a second sys/init.
+if [ "$INITIALIZED" != "true" ]; then
     echo "=== FIRST TIME SETUP ==="
-
+    echo "Initializing Vault (seal: $SEAL_TYPE)..."
     if [ "$SEAL_TYPE" = "shamir" ]; then
+        # Unseal keys on this volume, so a restart can unseal without anyone
+        # typing them in. Fine for development; production uses auto-unseal
+        # (vault/config/config.prod.hcl.example), which keeps no keys here.
         KEY_FILE="$UNSEAL_FILE"
+        INIT_BODY='{"secret_shares":5,"secret_threshold":3}'
     else
+        # Auto-unseal: Vault unseals itself. The recovery keys only authorise
+        # operator tasks such as generating a new root token.
         KEY_FILE="$RECOVERY_FILE"
+        INIT_BODY='{"recovery_shares":5,"recovery_threshold":3}'
     fi
-
-    if [ "$INITIALIZED" = "true" ]; then
-        # An earlier run initialised Vault and stopped before the end of setup.
-        # Never call sys/init again: it would fail and the key file is the only
-        # copy of the keys.
-        if [ ! -s "$KEY_FILE" ]; then
-            echo "Vault is already initialised, but $KEY_FILE is missing or empty." >&2
-            echo "vault-init changes nothing. Restore the file, or start from empty Vault volumes." >&2
-            exit 1
-        fi
-        echo "Vault was initialised by an earlier run; finishing its setup"
-        TOKEN=$(jq -r '.root_token // empty' "$KEY_FILE")
-        if [ -z "$TOKEN" ]; then
-            echo "$KEY_FILE holds no root token. Make one and run: docker compose run --rm -e VAULT_BOOTSTRAP_TOKEN=<root token> vault-init" >&2
-            exit 1
-        fi
-    else
-        echo "Initializing Vault (seal: $SEAL_TYPE)..."
-        if [ "$SEAL_TYPE" = "shamir" ]; then
-            # Unseal keys on this volume, so a restart can unseal without anyone
-            # typing them in. Fine for development; production uses auto-unseal
-            # (vault/config/config.prod.hcl.example), which keeps no keys here.
-            INIT_BODY='{"secret_shares":5,"secret_threshold":3}'
-        else
-            # Auto-unseal: Vault unseals itself. The recovery keys only authorise
-            # operator tasks such as generating a new root token.
-            INIT_BODY='{"recovery_shares":5,"recovery_threshold":3}'
-        fi
-        # Written to a temporary file first, so a failed call never empties
-        # an existing key file.
-        (umask 077 && curl -sf $CURL_TLS -X POST \
-            -H "Content-Type: application/json" \
-            -d "$INIT_BODY" \
-            "$VAULT_ADDR/v1/sys/init" > "$KEY_FILE.tmp")
-        mv "$KEY_FILE.tmp" "$KEY_FILE"
-        TOKEN=$(jq -r '.root_token' "$KEY_FILE")
-        echo "Initialized"
-        if [ "$SEAL_TYPE" != "shamir" ]; then
-            echo "WARNING: copy $KEY_FILE (vault-init-data volume) to a safe place and delete it there" >&2
-        fi
-    fi
-
-    SEALED=$(curl -sf $CURL_TLS "$VAULT_ADDR/v1/sys/seal-status" | jq -r '.sealed')
-    if [ "$SEALED" = "true" ]; then
-        if [ "$SEAL_TYPE" = "shamir" ]; then
-            do_unseal
-        else
-            wait_auto_unseal
-        fi
-    fi
-
-    # Enable KV v2
-    vault_post "/v1/sys/mounts/secret" '{"type":"kv","options":{"version":"2"}}' >/dev/null
-    echo "KV v2 enabled"
-
-    # Enable AppRole
-    vault_post "/v1/sys/auth/approle" '{"type":"approle"}' >/dev/null
-    echo "AppRole enabled"
-
-    # ── Policies ────────────────────────────────────────────────
-
-    vault_put_policy "gui-policy" \
-'path "secret/data/encryption/public_key" { capabilities = ["read"] }
-path "secret/metadata/encryption/public_key" { capabilities = ["read"] }
-path "secret/data/encryption/private_key" { capabilities = ["deny"] }
-path "secret/data/llm/*" { capabilities = ["deny"] }
-path "secret/data/embeddings/*" { capabilities = ["deny"] }'
-
-    vault_put_policy "cron-manager-policy" \
-'path "secret/data/encryption/public_key" { capabilities = ["read"] }
-path "secret/metadata/encryption/public_key" { capabilities = ["read"] }
-path "secret/data/encryption/private_key" { capabilities = ["read"] }
-path "secret/metadata/encryption/private_key" { capabilities = ["read"] }
-path "secret/data/llm/connections/*" { capabilities = ["create","read","update","delete"] }
-path "secret/metadata/llm/connections/*" { capabilities = ["read","list","delete"] }
-path "secret/data/embeddings/connections/*" { capabilities = ["create","read","update","delete"] }
-path "secret/metadata/embeddings/connections/*" { capabilities = ["read","list","delete"] }
-path "auth/token/lookup-self" { capabilities = ["read"] }'
-
-    vault_put_policy "llm-orchestration-policy" \
-'path "secret/data/llm/connections/*" { capabilities = ["read","list"] }
-path "secret/metadata/llm/connections/*" { capabilities = ["read","list"] }
-path "secret/data/embeddings/connections/*" { capabilities = ["read","list"] }
-path "secret/metadata/embeddings/connections/*" { capabilities = ["read","list"] }
-path "secret/data/encryption/*" { capabilities = ["deny"] }
-path "auth/token/lookup-self" { capabilities = ["read"] }'
-
-    vault_put_policy "cleaner-policy" \
-'path "secret/data/llm/connections/*" { capabilities = ["read","list"] }
-path "secret/metadata/llm/connections/*" { capabilities = ["read","list"] }
-path "secret/data/encryption/*" { capabilities = ["deny"] }
-path "auth/token/lookup-self" { capabilities = ["read"] }'
-
-    # ── AppRoles ─────────────────────────────────────────────────
-
-    vault_post "/v1/auth/approle/role/gui-service" \
-        '{"token_policies":["gui-policy"],"token_no_default_policy":true,"token_ttl":"15m","token_max_ttl":"1h","secret_id_ttl":"24h","secret_id_num_uses":0}' >/dev/null
-    vault_post "/v1/auth/approle/role/cron-manager-service" \
-        '{"token_policies":["cron-manager-policy"],"token_no_default_policy":true,"token_ttl":"30m","token_max_ttl":"8h","secret_id_ttl":"24h","secret_id_num_uses":0}' >/dev/null
-    vault_post "/v1/auth/approle/role/llm-orchestration-service" \
-        '{"token_policies":["llm-orchestration-policy"],"token_no_default_policy":true,"token_ttl":"1h","token_max_ttl":"24h","secret_id_ttl":"24h","secret_id_num_uses":0}' >/dev/null
-    vault_post "/v1/auth/approle/role/cleaner-service" \
-        '{"token_policies":["cleaner-policy"],"token_no_default_policy":true,"token_ttl":"1h","token_max_ttl":"4h","secret_id_ttl":"24h","secret_id_num_uses":0}' >/dev/null
-    echo "AppRoles created"
-
-    # ── Placeholder secret ───────────────────────────────────────
-
-    write_placeholder "llm/connections/azure_openai/cleaner" \
-        '{"api_key":"REPLACE_ME","endpoint":"https://REPLACE_ME.openai.azure.com/","deployment":"gpt-4o-mini","api_version":"2024-02-01"}'
-
-    touch "$INIT_FLAG"
-    echo "=== First time setup complete ==="
-
-else
-
-    echo "=== SUBSEQUENT DEPLOYMENT ==="
-
-    SEALED=$(curl -sf $CURL_TLS "$VAULT_ADDR/v1/sys/seal-status" | jq -r '.sealed')
-    if [ "$SEALED" = "false" ]; then
-        echo "Already unsealed"
-    elif [ "$SEALED" != "true" ]; then
-        echo "Could not read Vault's seal status from $VAULT_ADDR" >&2
-        exit 1
-    elif [ "$SEAL_TYPE" = "shamir" ]; then
-        do_unseal
-    else
-        echo "Waiting for auto-unseal..."
-        wait_auto_unseal
-        echo "Unsealed"
+    # Written to a temporary file first, so a failed call never empties an
+    # existing key file.
+    (umask 077 && curl -sf $CURL_TLS -X POST \
+        -H "Content-Type: application/json" \
+        -d "$INIT_BODY" \
+        "$VAULT_ADDR/v1/sys/init" > "$KEY_FILE.tmp")
+    mv "$KEY_FILE.tmp" "$KEY_FILE"
+    echo "Initialized"
+    if [ "$SEAL_TYPE" != "shamir" ]; then
+        echo "WARNING: copy $KEY_FILE (vault-init-data volume) to a safe place and delete it there" >&2
     fi
 fi
 
-# ═══════════════════════════════════════════════════════════════
+# ── unseal ──────────────────────────────────────────────────────
+SEALED=$(curl -sf $CURL_TLS "$VAULT_ADDR/v1/sys/seal-status" | jq -r '.sealed')
+if [ "$SEALED" = "false" ]; then
+    echo "Unsealed"
+elif [ "$SEALED" != "true" ]; then
+    echo "Could not read Vault's seal status from $VAULT_ADDR" >&2
+    exit 1
+elif [ "$SEAL_TYPE" = "shamir" ]; then
+    if [ ! -s "$UNSEAL_FILE" ]; then
+        echo "Vault is sealed and $UNSEAL_FILE is missing: unseal it by hand (vault operator unseal)" >&2
+        exit 1
+    fi
+    do_unseal
+else
+    wait_auto_unseal
+    echo "Unsealed"
+fi
 
-# A root token: the key file's first (set on first setup), then
-# VAULT_BOOTSTRAP_TOKEN. One Vault refuses (already revoked) is skipped.
+# ── a root token, if there is one ───────────────────────────────
+# Tried in turn: each key file's (set by sys/init, removed once revoked),
+# then VAULT_BOOTSTRAP_TOKEN. A token Vault refuses is skipped, and removed
+# from its key file.
 ROOT=""
-FILE_ROOT=$(file_root_token)
-for CANDIDATE in "$FILE_ROOT" "$VAULT_BOOTSTRAP_TOKEN"; do
+for SOURCE in "$UNSEAL_FILE" "$RECOVERY_FILE" bootstrap; do
+    if [ "$SOURCE" = "bootstrap" ]; then
+        CANDIDATE="$VAULT_BOOTSTRAP_TOKEN"
+    elif [ -f "$SOURCE" ]; then
+        CANDIDATE=$(jq -r '.root_token // empty' "$SOURCE")
+    else
+        CANDIDATE=""
+    fi
     if [ -z "$CANDIDATE" ]; then
         continue
     fi
-    if curl -sf $CURL_TLS -H "X-Vault-Token: $CANDIDATE" \
-        "$VAULT_ADDR/v1/auth/token/lookup-self" >/dev/null; then
+    STATUS=$(token_status "$CANDIDATE")
+    if [ "$STATUS" = "200" ]; then
         ROOT="$CANDIDATE"
         break
-    fi
-    if [ "$CANDIDATE" = "$FILE_ROOT" ]; then
-        echo "WARNING: Vault refused the root token in the key file, so it is ignored." >&2
-    else
+    elif [ "$STATUS" != "403" ]; then
+        echo "Could not check a root token with Vault (HTTP $STATUS)" >&2
+        exit 1
+    elif [ "$SOURCE" = "bootstrap" ]; then
         echo "WARNING: Vault refused VAULT_BOOTSTRAP_TOKEN (already revoked?), so it is ignored." >&2
         echo "Remove it from .env or the shell; pass it only with 'docker compose run -e'." >&2
+    else
+        echo "WARNING: Vault refused the root token in $SOURCE; removing it from the file." >&2
+        (umask 077 && jq 'del(.root_token)' "$SOURCE" > "$SOURCE.tmp") && mv "$SOURCE.tmp" "$SOURCE"
     fi
 done
+
 if [ -n "$ROOT" ]; then
     TOKEN="$ROOT"
     setup_with_root

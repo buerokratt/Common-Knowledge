@@ -254,6 +254,12 @@ def _read_vault_kv_secret(
         raise CredentialUnavailableError(
             f"Vault read of {path} failed ({type(exc).__name__}); is Vault up?"
         ) from None
+    except OSError as exc:
+        # requests raises a plain OSError for a CA bundle it cannot read.
+        raise CredentialUnavailableError(
+            f"Vault read of {path} failed ({type(exc).__name__}); "
+            "does CKB_VAULT_CACERT name a readable CA file?"
+        ) from None
     except (KeyError, TypeError, ValueError):
         raise CredentialUnavailableError(
             f"Vault secret {path} has an unexpected shape"
@@ -1205,6 +1211,15 @@ def get_vault_secrets(settings: Settings) -> AzureBlobSecrets:
         raise StoreError(
             sanitize_sensitive_text(f"Vault request for {path} failed: {exc}")
         ) from exc
+    except OSError as exc:
+        # Any other request error, and a CA bundle requests cannot read (a
+        # plain OSError), is the configuration's: retrying cannot help.
+        raise ConfigurationError(
+            sanitize_sensitive_text(
+                f"Vault request for {path} could not be made ({exc}): "
+                "check CKB_VAULT and CKB_VAULT_CACERT"
+            )
+        ) from None
 
     status = response.status_code
     if status in (403, 404):

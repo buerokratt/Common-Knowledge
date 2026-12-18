@@ -95,7 +95,9 @@ def get_vault_secrets() -> VaultSecrets:
             verify=settings.vault_cacert or True,
         )
         response.raise_for_status()
-    except requests.RequestException as e:
+    # OSError as well: requests raises it, not a RequestException, for a CA
+    # bundle (CKB_VAULT_CACERT) it cannot read.
+    except (requests.RequestException, OSError) as e:
         raise RuntimeError(f"Failed to fetch secrets from Vault at {url}: {e}") from e
 
     try:

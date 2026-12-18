@@ -319,3 +319,18 @@ def test_vault_failure_is_a_store_error_retryable_only_when_retrying_can_help(
     assert excinfo.value.permanent is permanent
     _assert_no_secret_in(str(excinfo.value))
     _assert_no_secret_in(repr(excinfo.value))
+
+
+def test_an_unreadable_vault_ca_bundle_is_a_configuration_error(
+    tmp_path: Path, token_file: Path
+) -> None:
+    # The real requests.get: it refuses the missing CA file before connecting.
+    settings = _settings(tmp_path, token_file).model_copy(
+        update={
+            "ckb_vault": "https://vault.invalid:8200",
+            "vault_cacert": str(tmp_path / "missing-ca.crt"),
+        }
+    )
+
+    with pytest.raises(ConfigurationError, match="CKB_VAULT_CACERT"):
+        get_vault_secrets(settings)

@@ -77,6 +77,8 @@ services:
       # Once, to recover after vault-init's token is lost or expired: a root
       # token from `vault operator generate-root`. vault-init revokes it.
       VAULT_BOOTSTRAP_TOKEN: "${VAULT_BOOTSTRAP_TOKEN:-}"
+      # Seconds to wait for auto-unseal, whose seal may still be starting.
+      VAULT_UNSEAL_WAIT: "${CKB_VAULT_UNSEAL_WAIT:-300}"
     depends_on:
       vault:
         condition: service_healthy
