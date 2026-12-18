@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import DirectoryPath
+from pydantic import DirectoryPath, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _SERVICE_DIR = Path(__file__).resolve().parent.parent
@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     export_path: DirectoryPath = Path("/exported-data")
     export_page_size: int = 1000
     ckb_request_timeout: int = 35
+    # Sent to Ruuter-internal in the x-ruuter-service-key header. Comes from
+    # the deployment (constants.ini or the environment), never from the repo.
+    data_export_service_key: SecretStr = SecretStr("")
 
 
 settings = Settings()  # type: ignore[call-arg]
