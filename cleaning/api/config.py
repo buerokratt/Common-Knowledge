@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     ckb_vault: str = ""
     vault_secret_path: str = ""
     vault_token_path: str = "/agent/out/token"
+    # CA file for a Vault with TLS (VAULT_CACERT, as the Vault agents read it).
+    # Empty: the system's CA store.
+    vault_cacert: str = ""
 
     # Defaults — overridden at call time by get_vault_secrets()
     azure_openai_api_version: str = "2024-02-01"
@@ -85,7 +88,12 @@ def get_vault_secrets() -> VaultSecrets:
     url = f"{settings.ckb_vault}/v1/secret/data/{settings.vault_secret_path}"
 
     try:
-        response = requests.get(url, headers={"X-Vault-Token": token}, timeout=10)
+        response = requests.get(
+            url,
+            headers={"X-Vault-Token": token},
+            timeout=10,
+            verify=settings.vault_cacert or True,
+        )
         response.raise_for_status()
     except requests.RequestException as e:
         raise RuntimeError(f"Failed to fetch secrets from Vault at {url}: {e}") from e
