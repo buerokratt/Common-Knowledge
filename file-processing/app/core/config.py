@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     # x-ruuter-service-key header. Callbacks to any other URL never do.
     ckb_ruuter_internal: str = ""
     file_processing_service_key: SecretStr = SecretStr("")
+    # Keys of the services allowed to call this one, checked on every
+    # /api/v1 request (app/core/service_keys.py). Unset lets no one in.
+    ckb_ruuter_service_key: SecretStr = SecretStr("")
+    ckb_ruuter_internal_service_key: SecretStr = SecretStr("")
 
     class Config:
         env_file = (".env", *CONSTANTS_FILES)

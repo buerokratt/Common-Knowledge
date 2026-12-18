@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     # Sent to Ruuter-internal in the x-ruuter-service-key header. Comes from
     # the deployment (constants.ini or the environment), never from the repo.
     data_export_service_key: SecretStr = SecretStr("")
+    # Key of whoever runs exports (an operator or a job outside this repo),
+    # checked on every request (app/service_keys.py). Same source; unset lets
+    # no one in.
+    ops_service_key: SecretStr = SecretStr("")
 
 
 settings = Settings()  # type: ignore[call-arg]

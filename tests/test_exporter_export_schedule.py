@@ -921,6 +921,7 @@ def app_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         "exporter.api.app.check_single_agency_at_startup", lambda _settings: 1
     )
     monkeypatch.setenv("CONTENT_WORK_DIR", (tmp_path / "work").as_posix())
+    monkeypatch.setenv("CKB_RUUTER_INTERNAL_SERVICE_KEY", "test-ruuter-internal-key")
 
 
 def test_the_schedule_endpoints_switch_the_timer(
@@ -928,7 +929,9 @@ def test_the_schedule_endpoints_switch_the_timer(
 ) -> None:
     ckb = patch_export_schedule(monkeypatch, FakeCkb(sync_answer=TOGGLE_ON))
 
-    with TestClient(app) as client:
+    with TestClient(
+        app, headers={"x-ruuter-service-key": "test-ruuter-internal-key"}
+    ) as client:
         started = client.post("/schedule/start")
         assert started.status_code == 200
         assert started.json()["state"] == "active"

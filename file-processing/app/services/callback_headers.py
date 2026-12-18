@@ -3,8 +3,7 @@
 from typing import Dict, Optional
 
 from app.core.config import settings
-
-SERVICE_KEY_HEADER = "x-ruuter-service-key"
+from app.core.service_keys import SERVICE_KEY_HEADER
 
 
 def _is_ruuter_internal(url: str) -> bool:

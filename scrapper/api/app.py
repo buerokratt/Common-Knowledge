@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
 from api.models import (
     SpecifiedLinksScrapeTask,
@@ -16,9 +16,11 @@ from worker.tasks import (
     specified_api_files_scrapper_task,
 )
 from api.models import EestiScrapperTask
+from api.service_keys import require_service_key
 from worker.tasks import eesti_scrapper_task
 
-app = FastAPI()
+# Every endpoint checks the caller's key first (api/service_keys.py).
+app = FastAPI(dependencies=[Depends(require_service_key)])
 
 
 @app.post("/specified-pages-scrapper-task")

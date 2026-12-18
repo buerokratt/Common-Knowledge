@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     # Sent to Ruuter-internal in the x-ruuter-service-key header. Comes from
     # the deployment (constants.ini or the environment), never from the repo.
     cleaning_service_key: SecretStr = SecretStr("")
+    # Keys of the services allowed to call this one, checked on every request
+    # (api/service_keys.py). Same source; an unset key lets no one in.
+    ckb_ruuter_service_key: SecretStr = SecretStr("")
+    ckb_ruuter_internal_service_key: SecretStr = SecretStr("")
     languages: list[str] = ["est", "rus", "eng"]
 
     # Vault settings — optional so the service starts fine without them

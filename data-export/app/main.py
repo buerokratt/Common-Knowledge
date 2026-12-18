@@ -1,9 +1,11 @@
-from fastapi import FastAPI, BackgroundTasks, HTTPException
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException
 
 from app.dsl import perform_exports, get_export_tasks, perform_export
 from app.models import OkResponse, ExportTask
+from app.service_keys import require_service_key
 
-app = FastAPI()
+# Every endpoint checks the caller's key first (app/service_keys.py).
+app = FastAPI(dependencies=[Depends(require_service_key)])
 
 
 @app.post("/exports")
