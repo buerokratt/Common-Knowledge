@@ -85,14 +85,54 @@ docker build -t tim ./TIM
 git clone -b dev https://github.com/buerokratt/CronManager.git
 docker build -f ./CronManager/Dockerfile.python -t cron-manager ./CronManager
 
+# 6. Authentication Layer — the login page the GUI redirects to (port 3004).
+#    It has no dev branch; use the default branch.
+git clone https://github.com/buerokratt/Authentication-layer.git
+docker build -f ./Authentication-layer/Dockerfile.dev -t authentication-layer ./Authentication-layer
+
 cd Common-Knowledge   # back to this repo for the remaining steps
 ```
 
-Verify all five tags exist before continuing:
+Verify all six tags exist before continuing:
 
 ```bash
-docker images | grep -E "ruuter|resql|data-mapper|tim|cron-manager"
+docker images | grep -E "ruuter|resql|data-mapper|tim|cron-manager|authentication-layer"
 ```
+
+#### Set up GovSSO-Mock (local login)
+
+Local login uses GovSSO, the same as other environments, through
+[GovSSO-Mock](https://github.com/buerokratt/GovSSO-Mock). The `tim` service mounts a
+truststore from `../GovSSO-Mock`, so clone it **next to this repo** and start it before
+step 4:
+
+1. Clone it and check out `master`:
+
+   ```bash
+   cd ..
+   git clone -b master https://github.com/buerokratt/GovSSO-Mock.git
+   cd GovSSO-Mock
+   ```
+
+2. Replace the content of `config/clients.json` with:
+
+   ```json
+   [
+     {
+       "client_id": "tim-local",
+       "backchannel_logout_uri": "http://localhost:8085/oauth2/back-channel-logout/govsso",
+       "redirect_uris": ["http://localhost:8085/authenticate"],
+       "post_logout_redirect_uris": ["http://localhost:8085/"]
+     }
+   ]
+   ```
+
+3. In `config/users.json`, set the first user's `sub` to `EE30303039914`.
+4. Start it with `docker compose up -d`, then `cd ../Common-Knowledge`.
+
+The Authentication Layer reads its settings from
+[`config/auth-layer/env-config.js`](config/auth-layer/env-config.js), which `docker-compose.yml`
+mounts into the `authentication-layer` container.
 
 
 ### Step 3 — Create the root `.env`
@@ -146,7 +186,7 @@ runs a Liquibase container on the `bykstack` network against the `database` cont
 ./migrate.sh
 ```
 
-### Step 6 — Load test data (optional, but needed for the sample login below)
+### Step 6 — Load test data (optional)
 
 ```bash
 ./load-test-data.sh
@@ -162,23 +202,24 @@ open http://localhost:3001
 # unauthenticated call returns {"response":"unauthorized"} (HTTP 403) — that alone confirms
 # the external API + auth chain are up.
 curl http://localhost:8086/ckb/agency/all
-
-# Full end-to-end check: log in. With test data loaded (step 6) this returns HTTP 200 and a
-# JWT, exercising Ruuter → TIM → Resql → PostgreSQL.
-curl -X POST -H "Content-Type: application/json" \
-  -d '{"login":"EE30303039914","password":"OK"}' \
-  http://localhost:8086/ckb/auth/login
 ```
 
-### Step 8 — Authenticate the GUI for local development
+For a full end-to-end check, log in to the GUI as described in step 8.
 
-There is no login page. The GUI authenticates with a JWT held in an `HttpOnly` cookie named
-`customJwtCookie`, which the browser sends automatically. To get a session locally:
+### Step 8 — Log in to the GUI with GovSSO
 
-1. Run the `POST /auth/login` curl from step 7 and copy the JWT it returns.
-2. Open the GUI at <http://localhost:3001>, then DevTools → **Application** → **Cookies** →
-   `http://localhost:3001`.
-3. Add a cookie named `customJwtCookie` with the token as its value, and reload the page.
+The GUI authenticates with a JWT held in an `HttpOnly` cookie named `customJwtCookie`, which
+the browser sends automatically. To get a session locally (GovSSO-Mock must be running, see
+step 2):
+
+1. Open <http://localhost:3004/et/login>.
+2. Click log in and authenticate in GovSSO-Mock as the `EE30303039914` user.
+3. GovSSO returns you to the Authentication Layer, which calls `GET /ckb/auth/tara/login`.
+   That endpoint looks the user up by ID code and sets `customJwtCookie`.
+4. Open the GUI at <http://localhost:3001>.
+
+The user must exist in the users database (the one `resql-users` connects to) with at least
+one role. Otherwise `GET /ckb/auth/tara/login` returns HTTP 401 `User does not exist`.
 
 Alternatively, to skip real auth entirely while working on the frontend, set
 `REACT_APP_LOCAL=true` (in `GUI/.env.development` or the `gui` service env in
@@ -565,15 +606,11 @@ Resql provides type-safe database operations:
 
 ### Authentication
 
-```bash
-# Login to get JWT token
-curl -X POST -H "Content-Type: application/json" -d '{
-  "login": "EE30303039914",
-  "password": "OK"
-}' http://localhost:8086/ckb/auth/login 
+Log in through GovSSO (see step 8 of Quick Start) to get the `customJwtCookie` cookie, then
+send it with each request:
 
-# Use token in subsequent requests
-curl -H "Authorization: Bearer <token>" \
+```bash
+curl --cookie "customJwtCookie=<token>" \
   http://localhost:8086/ckb/agency/all
 ```
 
