@@ -1,7 +1,7 @@
 import { FC, useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useSearchParams } from 'react-router-dom';
 import {
   MdOutlineDeleteOutline,
   MdOutlineViewColumn,
@@ -20,6 +20,7 @@ import {
   Tooltip,
   FileUploader,
 } from 'components';
+import { getPaginationFromSearchParams } from 'components/DataTable';
 import {
   ColumnDef,
   PaginationState,
@@ -80,10 +81,10 @@ const UploadedFiles: FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
 
   // Table state for server-side pagination and sorting
-  const [pagination, setPagination] = useState<PaginationState>({
-    pageIndex: 0,
-    pageSize: 10,
-  });
+  const [searchParams] = useSearchParams();
+  const [pagination, setPagination] = useState<PaginationState>(() =>
+    getPaginationFromSearchParams(searchParams)
+  );
   const [sorting, setSorting] = useState<SortingState>([]);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
 

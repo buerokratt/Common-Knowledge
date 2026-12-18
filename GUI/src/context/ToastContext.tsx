@@ -3,7 +3,11 @@ import {
   FC,
   PropsWithChildren,
   ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -25,11 +29,67 @@ type ToastContextType = {
   open: (toast: ToastType) => void;
 };
 
+const TOAST_GAP = 8;
+
 export const ToastContext = createContext<ToastContextType>(null!);
 
 export const ToastProvider: FC<PropsWithChildren> = ({ children }) => {
   const { t } = useTranslation();
   const [toasts, setToasts] = useState<ToastTypeWithId[]>([]);
+  // Expand-on-hover, as in @buerokratt-ria/header 0.1.58: toasts are shown as
+  // a compact stack, and at full height while the pointer is over the list.
+  const listRef = useRef<HTMLOListElement>(null);
+  const [expanded, setExpanded] = useState(false);
+
+  const layoutToasts = useCallback(() => {
+    const list = listRef.current;
+    if (!list) return;
+
+    const items = Array.from(
+      list.querySelectorAll<HTMLElement>(':scope > .toast')
+    );
+    if (items.length === 0) {
+      setExpanded(false);
+      return;
+    }
+
+    if (!expanded) return;
+
+    let offset = 0;
+    for (let i = items.length - 1; i >= 0; i--) {
+      items[i].style.setProperty('--toast-offset', `${offset}px`);
+      offset += items[i].offsetHeight + TOAST_GAP;
+    }
+    list.style.setProperty('--toast-list-height', `${offset - TOAST_GAP}px`);
+  }, [expanded]);
+
+  useLayoutEffect(() => {
+    layoutToasts();
+  }, [layoutToasts, toasts]);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+
+    const observer = new MutationObserver(layoutToasts);
+    observer.observe(list, { childList: true });
+    return () => observer.disconnect();
+  }, [layoutToasts]);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+
+    const expand = () => setExpanded(true);
+    const collapse = () => setExpanded(false);
+    list.addEventListener('mouseenter', expand);
+    list.addEventListener('mouseleave', collapse);
+    return () => {
+      list.removeEventListener('mouseenter', expand);
+      list.removeEventListener('mouseleave', collapse);
+    };
+  }, []);
+
   const open = (content: ToastType) => {
     setToasts((prevState) => [
       ...prevState,
@@ -52,7 +112,11 @@ export const ToastProvider: FC<PropsWithChildren> = ({ children }) => {
         {toasts.map((toast) => (
           <Toast key={toast.id} toast={toast} close={() => close(toast.id)} />
         ))}
-        <RadixToast.Viewport className='toast__list' />
+        <RadixToast.Viewport
+          ref={listRef}
+          className='toast__list'
+          data-expanded={expanded}
+        />
       </RadixToast.Provider>
     </ToastContext.Provider>
   );
