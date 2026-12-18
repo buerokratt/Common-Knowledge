@@ -3,7 +3,8 @@
     {{#each files}}
     {
       "path": "uploads/scrapped-data/{{../agencyId}}/{{../sourceId}}/{{this.id}}/{{this.name}}",
-      "content_type": "{{this.contentType}}"
+      "content_type": "{{this.contentType}}",
+      "content_length": {{this.size}}
     }{{#unless @last}},{{/unless}}
     {{/each}}
   ],
