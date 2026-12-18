@@ -1,7 +1,18 @@
 from pathlib import Path
 
-from pydantic import DirectoryPath
+from pydantic import DirectoryPath, SecretStr
 from pydantic_settings import BaseSettings
+
+_CONFIG_PATH = Path(__file__).resolve()
+
+# CKB_RUUTER_INTERNAL and this service's key come from the shared
+# constants.ini, as for the other services. Compose and the chart mount it at
+# /app/constants.ini (parents[2] in the container); a local run reads the
+# repository root's (parents[3]). An environment variable overrides both.
+CONSTANTS_FILES = (
+    _CONFIG_PATH.parents[3] / "constants.ini",
+    _CONFIG_PATH.parents[2] / "constants.ini",
+)
 
 
 class Settings(BaseSettings):
@@ -13,8 +24,14 @@ class Settings(BaseSettings):
     s3_endpoint_url: str
     s3_presigned_url_expiration: int = 3600
 
+    # Callbacks to Ruuter-internal carry this service's key in the
+    # x-ruuter-service-key header. Callbacks to any other URL never do.
+    ckb_ruuter_internal: str = ""
+    file_processing_service_key: SecretStr = SecretStr("")
+
     class Config:
-        env_file = ".env"
+        env_file = (".env", *CONSTANTS_FILES)
+        extra = "ignore"
 
 
 settings = Settings()  # type: ignore[call-arg]
