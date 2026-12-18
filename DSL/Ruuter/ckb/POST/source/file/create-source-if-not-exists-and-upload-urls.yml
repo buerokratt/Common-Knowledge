@@ -31,6 +31,18 @@ extractRequestData:
     files: "${incoming.body.files}"
     expires_in: "${incoming.body.expiresIn || 3600}"
 
+# agencyBaseId and each file name become segments of the storage key
+# (generate_source_file_paths). Refuse a value that could add or climb a segment.
+# Every flow variable is used dotted: Ruuter rebinds a dotted variable to its JSON
+# text, so a bare comparison such as `agency_base_id == '..'` would never match.
+validateKeySegments:
+  switch:
+    - condition: ${agency_base_id == null || agency_base_id.includes('/') || agency_base_id.includes('\\') || ['', '.', '..'].includes(agency_base_id.toString())}
+      next: returnInvalidFileName
+    - condition: ${files == null || files.length == 0 || files.some(f => f == null || typeof f.name != 'string' || f.name == '' || f.name == '.' || f.name == '..' || f.name.includes('/') || f.name.includes('\\') || f.name.split('').some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) == 127) || typeof f.size != 'number' || !Number.isInteger(f.size) || f.size < 0)}
+      next: returnInvalidFileName
+  next: sourceExists
+
 sourceExists:
   call: http.get
   args:
@@ -116,6 +128,14 @@ requestUploadUrls:
       expires_in: ${expires_in}
   result: uploadResponse
 
+# file-processing refuses a file over its upload size limit (400); pass that on
+# instead of merging an empty answer.
+checkUploadUrls:
+  switch:
+    - condition: ${uploadResponse.response.statusCodeValue >= 400 || uploadResponse.response.body == null || uploadResponse.response.body.upload_urls == null}
+      next: returnUploadUrlsError
+  next: mergeUploadData
+
 mergeUploadData:
   call: http.post
   args:
@@ -135,4 +155,21 @@ prepareResponse:
 
 returnResponse:
   return: ${response}
+  next: end
+
+returnInvalidFileName:
+  assign:
+    errorResponse:
+      code: "INVALID_FILE_NAME"
+      error: "Agency ID and file names must not contain '/', '\\', control characters, or be '.' or '..'; each file needs its size in bytes"
+  next: returnErrorResponse
+
+returnErrorResponse:
+  return: ${errorResponse}
+  status: 400
+  next: end
+
+returnUploadUrlsError:
+  return: ${uploadResponse.response.body}
+  status: 400
   next: end

@@ -15,6 +15,7 @@ from app.schemas import (
     TaskStatus,
 )
 from app.services.blob_storage import storage_provider, BlobStorageError
+from app.services.safe_paths import validate_key
 
 logger = logging.getLogger(__name__)
 
@@ -61,26 +62,27 @@ def update_move_task(task_id: str, **updates: object) -> None:
 def process_single_file_move(file_item: FileMoveItem) -> FileMoveResult:
     """Process move of a single file."""
     try:
-        # Clean the s3_from_path - remove s3:// prefix if present
-        clean_from_path = file_item.s3_from_path
-        if clean_from_path.startswith("s3://"):
-            parts = clean_from_path.replace("s3://", "").split("/", 1)
-            if len(parts) > 1:
-                clean_from_path = parts[1]
-            else:
-                clean_from_path = parts[0]
-
-        # Clean the s3_to_path - remove s3:// prefix if present
-        clean_to_path = file_item.s3_to_path
-        if clean_to_path.startswith("s3://"):
-            parts = clean_to_path.replace("s3://", "").split("/", 1)
-            if len(parts) > 1:
-                clean_to_path = parts[1]
-            else:
-                clean_to_path = parts[0]
+        # Strip any s3://bucket/ prefix and refuse unsafe keys
+        clean_from_path = validate_key(file_item.s3_from_path)
+        clean_to_path = validate_key(file_item.s3_to_path)
 
         # Check if source file exists
         if not storage_provider.file_exists(clean_from_path):
+            # A move is copy then delete. If an earlier attempt finished the
+            # delete, the file is already where it should be: report success so
+            # a retried single-file move is safe to repeat. (Folder moves are
+            # retry-safe in move_folder: a retry moves what is left.)
+            if clean_from_path != clean_to_path and storage_provider.file_exists(
+                clean_to_path
+            ):
+                logger.info(
+                    f"{clean_from_path} is already at {clean_to_path}; nothing to move"
+                )
+                return FileMoveResult(
+                    s3_from_path=file_item.s3_from_path,
+                    s3_to_path=file_item.s3_to_path,
+                    status="success",
+                )
             return FileMoveResult(
                 s3_from_path=file_item.s3_from_path,
                 s3_to_path=file_item.s3_to_path,
@@ -131,23 +133,9 @@ def process_single_file_move(file_item: FileMoveItem) -> FileMoveResult:
 def process_folder_move(file_item: FileMoveItem) -> FileMoveResult:
     """Process move of a folder (all files within it)."""
     try:
-        # Clean the s3_from_path - remove s3:// prefix if present
-        clean_from_path = file_item.s3_from_path
-        if clean_from_path.startswith("s3://"):
-            parts = clean_from_path.replace("s3://", "").split("/", 1)
-            if len(parts) > 1:
-                clean_from_path = parts[1]
-            else:
-                clean_from_path = parts[0]
-
-        # Clean the s3_to_path - remove s3:// prefix if present
-        clean_to_path = file_item.s3_to_path
-        if clean_to_path.startswith("s3://"):
-            parts = clean_to_path.replace("s3://", "").split("/", 1)
-            if len(parts) > 1:
-                clean_to_path = parts[1]
-            else:
-                clean_to_path = parts[0]
+        # Strip any s3://bucket/ prefix and refuse unsafe keys
+        clean_from_path = validate_key(file_item.s3_from_path)
+        clean_to_path = validate_key(file_item.s3_to_path)
 
         # Ensure paths end with / for proper folder handling
         if not clean_from_path.endswith("/"):

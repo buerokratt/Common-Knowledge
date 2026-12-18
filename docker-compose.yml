@@ -194,10 +194,31 @@ services:
       seaweedfs:
         condition: service_healthy
 
+  # ─────────────────────────────────────────────
+  # FILE-PROCESSING VOLUME INIT — file-processing runs as UID 10001, but Docker
+  # creates the ./search-data bind mount as root. update-cleaned-file writes every
+  # cleaned file there (download-files-to-volume) for search-service, so hand the
+  # folder, and anything an earlier root-run image left in it, to UID 10001
+  # first. Same build as file-processing-api, so no extra image. Safe to re-run.
+  # ─────────────────────────────────────────────
+  file-processing-volume-init:
+    container_name: file-processing-volume-init
+    build:
+      context: .
+      dockerfile: file-processing/Dockerfile
+    user: "0:0"
+    entrypoint: ["sh", "-c", "find /app/data ! -user 10001 -exec chown 10001:10001 {} +"]
+    network_mode: none
+    restart: "no"
+    volumes:
+      - ./search-data:/app/data:rw
+
   file-processing-api:
     container_name: file-processing-api
     depends_on:
       seaweedfs-init:
+        condition: service_completed_successfully
+      file-processing-volume-init:
         condition: service_completed_successfully
     build:
       context: .
@@ -211,6 +232,11 @@ services:
       - S3_BUCKET_NAME=${S3_BUCKET_NAME}
       - S3_ENDPOINT_URL=${S3_ENDPOINT_URL}
       - SOURCE_PATH=/app/data
+      # The only other folder local paths may point into
+      - SCRAPED_DIRECTORY=/scrapped-data
+      - ENABLE_API_DOCS=${FILE_PROCESSING_ENABLE_API_DOCS:-false}
+      - MAX_UPLOAD_BYTES=${FILE_PROCESSING_MAX_UPLOAD_BYTES:-31457280}
+      - ZIP_DISK_HEADROOM_BYTES=${FILE_PROCESSING_ZIP_DISK_HEADROOM_BYTES:-67108864}
       - S3_PRESIGNED_URL_EXPIRATION=${S3_PRESIGNED_URL_EXPIRATION:-604800}
       - S3_UPLOAD_URL_EXPIRATION=${S3_UPLOAD_URL_EXPIRATION:-3600}
       - AUTO_CLEANUP_COMPLETED_TASKS=${AUTO_CLEANUP_COMPLETED_TASKS:-true}
@@ -226,7 +252,9 @@ services:
       - bykstack
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8888/docs"]
+      # /docs is off by default (ENABLE_API_DOCS). The slim image has no curl,
+      # so probe /health with the app's own Python.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8888/health', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -287,7 +315,7 @@ services:
       - server.port=8089
     volumes:
       - ./DSL/Ruuter.internal:/DSL
-      - ./constants.ini:/app/constants.ini
+      - ./constants.ini:/app/constants.ini:ro
     networks:
       - bykstack
     ports:
@@ -310,7 +338,7 @@ services:
       - application.externalAuthAllowed=
     volumes:
       - ./DSL/Ruuter:/DSL
-      - ./constants.ini:/app/constants.ini
+      - ./constants.ini:/app/constants.ini:ro
     ports:
       - 8086:8086
     networks:
@@ -325,9 +353,9 @@ services:
       - PORT=3005
       - CONTENT_FOLDER=/data
     volumes:
-      - ./DSL:/data
-      - ./DSL/DMapper/ckb/hbs:/workspace/app/views/ckb
-      - ./DSL/DMapper/ckb/js:/workspace/app/js/ckb
+      # Templates only.
+      - ./DSL/DMapper/ckb/hbs:/workspace/app/views/ckb:ro
+      - ./DSL/DMapper/ckb/js:/workspace/app/js/ckb:ro
     ports:
       - 3005:3005
     networks:
@@ -392,9 +420,9 @@ services:
     image: cron-manager
     # user: root # This root user is only for local development due to multi container mounted volume permissions
     volumes:
-      - ./DSL/CronManager:/DSL
-      - ./DSL/CronManagerScripts:/app/scripts
-      - ./constants.ini:/app/constants.ini
+      - ./DSL/CronManager:/DSL:ro
+      - ./DSL/CronManagerScripts:/app/scripts:ro
+      - ./constants.ini:/app/constants.ini:ro
     environment:
       - server.port=9010
     ports:

@@ -77,7 +77,7 @@ List all agencies.
     "created_at": "2025-01-01T00:00:00Z",
     "updated_at": "2025-01-01T00:00:00Z",
     "type": "client",
-    "data_hash": "sha1_hash"
+    "data_hash": "sha256_hex"
   }
 ]
 ```
@@ -347,6 +347,8 @@ Add uploaded files to a source.
 ```
 
 **Note:** The `uploaded_by` field is automatically populated from the JWT cookie (user's `idCode`).
+
+**Storage key:** `original_data_url` is built by the server as `uploads/scrapped-data/<agencyId>/<sourceId>/<base_id>/<file_name>`, the key the upload URL was issued for; a client value is ignored. `agencyId`, `sourceId`, `base_id` and `file_name` must each be one plain path segment (no `/`, `\`, control character, not `.` or `..`), otherwise 400.
 
 #### POST /ckb/source-file/refresh
 Refresh (re-scrape) one source file by `baseId`.

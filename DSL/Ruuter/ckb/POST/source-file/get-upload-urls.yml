@@ -21,6 +21,16 @@ extractRequestData:
     files: "${incoming.body.files}"
     expires_in: "${incoming.body.expires_in || 3600}"
 
+# files[].path comes from the client and becomes a storage key. Accept
+# only source-file keys with no empty, '.' or '..' segment or backslash, and the
+# file's exact size in content_length; file-processing checks each key and its
+# size limit again.
+validateFilePaths:
+  switch:
+    - condition: ${files == null || files.length == 0 || files.some(f => f == null || typeof f.path != 'string' || !(f.path.startsWith('uploads/scrapped-data/') || f.path.startsWith('excluded/uploads/scrapped-data/')) || f.path.includes('\\') || f.path.split('/').some(s => s == '' || s == '.' || s == '..') || typeof f.content_length != 'number' || !Number.isInteger(f.content_length) || f.content_length < 0)}
+      next: returnInvalidPath
+  next: requestUploadUrls
+
 requestUploadUrls:
   call: http.post
   args:
@@ -35,4 +45,16 @@ requestUploadUrls:
 
 returnResponse:
   return: ${uploadResponse.response.body}
+  next: end
+
+returnInvalidPath:
+  assign:
+    errorResponse:
+      code: "INVALID_FILE_PATH"
+      error: "Each file needs an allowed storage key as path and its size in bytes as content_length"
+  next: returnErrorResponse
+
+returnErrorResponse:
+  return: ${errorResponse}
+  status: 400
   next: end

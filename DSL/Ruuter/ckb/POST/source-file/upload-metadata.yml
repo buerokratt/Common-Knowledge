@@ -44,6 +44,15 @@ extractRequestData:
     created_at: "${incoming.body.created_at || new Date().toISOString().replace('T', ' ').replace('Z', '')}"
     content_type: "${incoming.body.content_type || 'application/json'}"
 
+# file_path comes from the client and becomes a storage key. Accept only
+# source-file keys with no empty, '.' or '..' segment or backslash;
+# file-processing checks the key again.
+validateFilePath:
+  switch:
+    - condition: ${file_path == null || !(file_path.startsWith('uploads/scrapped-data/') || file_path.startsWith('excluded/uploads/scrapped-data/')) || file_path.includes('\\') || file_path.split('/').some(s => s == '' || s == '.' || s == '..')}
+      next: returnInvalidPath
+  next: generateMetadata
+
 generateMetadata:
   call: http.post
   args:
@@ -88,4 +97,16 @@ prepareResponse:
 
 returnResponse:
   return: ${response}
+  next: end
+
+returnInvalidPath:
+  assign:
+    errorResponse:
+      code: "INVALID_FILE_PATH"
+      error: "file_path must be an allowed storage key"
+  next: returnErrorResponse
+
+returnErrorResponse:
+  return: ${errorResponse}
+  status: 400
   next: end

@@ -20,12 +20,24 @@ from app.schemas import (
     FileDeleteResult,
 )
 from app.services.blob_storage import storage_provider, BlobStorageError
+from app.services.safe_paths import safe_join, validate_key
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
 # Source path configuration from settings
 SOURCE_PATH = settings.source_path
+
+
+def volume_path(local_path: str) -> Path:
+    """Resolve a caller's ``local_path`` inside SOURCE_PATH.
+
+    It was joined as ``f"{SOURCE_PATH}/{local_path}"`` before, so a leading '/' is
+    still read as relative to the volume. A path that would leave the volume, or
+    name the volume itself, raises UnsafePathError (a ValueError).
+    """
+    return safe_join(SOURCE_PATH, local_path.lstrip("/"))
+
 
 # In-memory task store for download tasks
 _download_tasks: Dict[str, dict] = {}
@@ -70,19 +82,11 @@ def update_download_task(task_id: str, **updates: object) -> None:
 def process_single_file_download(file_item: FileDownloadItem) -> FileDownloadResult:
     """Process download of a single file."""
     try:
-        # Clean the s3_path - remove s3:// prefix if present
-        clean_s3_path = file_item.s3_path
-        if clean_s3_path.startswith("s3://"):
-            # Extract key from s3://bucket/key format
-            parts = clean_s3_path.replace("s3://", "").split("/", 1)
-            if len(parts) > 1:
-                clean_s3_path = parts[1]
-            else:
-                clean_s3_path = parts[0]
+        # Strip any s3://bucket/ prefix and refuse unsafe keys
+        clean_s3_path = validate_key(file_item.s3_path)
 
-        # Use volume path configuration
-        local_path_str = f"{SOURCE_PATH}/{file_item.local_path}"
-        local_path = Path(local_path_str)
+        # Use volume path configuration, kept inside the volume
+        local_path = volume_path(file_item.local_path)
 
         # Ensure local directory exists
         local_path.parent.mkdir(parents=True, exist_ok=True)
@@ -124,18 +128,11 @@ def process_single_file_download(file_item: FileDownloadItem) -> FileDownloadRes
 def process_folder_download(file_item: FileDownloadItem) -> FileDownloadResult:
     """Process download of a folder (all files within it)."""
     try:
-        # Clean the s3_path - remove s3:// prefix if present
-        clean_s3_path = file_item.s3_path
-        if clean_s3_path.startswith("s3://"):
-            # Extract key from s3://bucket/key format
-            parts = clean_s3_path.replace("s3://", "").split("/", 1)
-            if len(parts) > 1:
-                clean_s3_path = parts[1]
-            else:
-                clean_s3_path = parts[0]
+        # Strip any s3://bucket/ prefix and refuse unsafe keys
+        clean_s3_path = validate_key(file_item.s3_path)
 
-        # Use volume path configuration
-        local_folder_path = f"{SOURCE_PATH}/{file_item.local_path}"
+        # Use volume path configuration, kept inside the volume
+        local_folder_path = str(volume_path(file_item.local_path))
 
         # Ensure local directory exists
         Path(local_folder_path).mkdir(parents=True, exist_ok=True)
@@ -350,9 +347,9 @@ def delete_files_from_volume(
 
     for file_item in request.files:
         try:
-            # Use volume path configuration
-            local_path_str = f"{SOURCE_PATH}/{file_item.local_path}"
-            local_path = Path(local_path_str)
+            # Use volume path configuration. Kept inside the volume, and never
+            # the volume itself, since a folder here is removed with rmtree.
+            local_path = volume_path(file_item.local_path)
 
             if local_path.exists():
                 if local_path.is_file():

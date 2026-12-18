@@ -3,10 +3,12 @@ import logging
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from logging.handlers import RotatingFileHandler
 
 from fastapi import FastAPI
 
 from app.api import api_router
+from app.core.config import settings
 from app.services import upload_service
 
 logger = logging.getLogger(__name__)
@@ -25,10 +27,18 @@ async def cleanup_background_task() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    # Rotate app.log so it cannot fill the disk.
     logging.basicConfig(
         level=logging.INFO,
         format="%(levelname)s - %(asctime)s - %(name)s - %(message)s",
-        handlers=[logging.StreamHandler(sys.stdout), logging.FileHandler("app.log")],
+        handlers=[
+            logging.StreamHandler(sys.stdout),
+            RotatingFileHandler(
+                settings.log_file_path,
+                maxBytes=settings.log_max_bytes,
+                backupCount=settings.log_backup_count,
+            ),
+        ],
     )
 
     # Startup
@@ -49,6 +59,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("File Processing API shutdown complete")
 
 
-app = FastAPI(title="File Processing API", version="1.0.0", lifespan=lifespan)
+# /docs, /redoc and /openapi.json only when ENABLE_API_DOCS is set.
+_docs_enabled = settings.enable_api_docs
+app = FastAPI(
+    title="File Processing API",
+    version="1.0.0",
+    lifespan=lifespan,
+    docs_url="/docs" if _docs_enabled else None,
+    redoc_url="/redoc" if _docs_enabled else None,
+    openapi_url="/openapi.json" if _docs_enabled else None,
+)
 
 app.include_router(api_router, prefix="/api/v1")
+
+
+@app.get("/health")
+def health() -> dict:
+    """Liveness probe. It replaces /docs, which is off by default."""
+    return {"status": "ok"}

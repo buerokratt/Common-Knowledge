@@ -54,6 +54,21 @@ validateInput:
     - condition: ${files === null || files.length === 0}
       next: returnError
 
+# The storage key (original_data_url) is built here from the IDs, the same way
+# the upload-URL flows built it (generate_source_file_paths):
+# uploads/scrapped-data/<agencyId>/<sourceId>/<base_id>/<file_name>. A client
+# original_data_url is accepted but not used. Each ID and file name must be one
+# plain segment: no '/', '\', control character, and not '', '.' or '..'.
+# Every flow variable is used dotted: Ruuter rebinds a dotted variable to its JSON
+# text, so a bare comparison such as `agency_id == '..'` would never match.
+validateStorageKeys:
+  switch:
+    - condition: ${agency_id == null || agency_id.includes('/') || agency_id.includes('\\') || ['', '.', '..'].includes(agency_id.toString()) || source_id == null || source_id.includes('/') || source_id.includes('\\') || ['', '.', '..'].includes(source_id.toString())}
+      next: returnInvalidStorageKey
+    - condition: ${files.some(f => f == null || typeof f.base_id != 'string' || typeof f.file_name != 'string' || [f.base_id, f.file_name].some(s => s == '' || s == '.' || s == '..' || s.includes('/') || s.includes('\\') || s.split('').some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) == 127)))}
+      next: returnInvalidStorageKey
+  next: enrichFilesWithUploadedBy
+
 enrichFilesWithUploadedBy:
   call: http.post
   args:
@@ -63,6 +78,8 @@ enrichFilesWithUploadedBy:
     body:
       files: ${files}
       uploaded_by: ${uploaded_by}
+      agency_id: ${agency_id}
+      source_id: ${source_id}
   result: enrichedFilesResult
 
 createUploadedSourceFiles:
@@ -116,4 +133,14 @@ returnSuccess:
 returnUnauthorized:
   return: "unauthorized"
   status: 401
+  next: end
+
+returnInvalidStorageKey:
+  return: "invalid agencyId, sourceId, base_id or file_name"
+  status: 400
+  next: end
+
+returnError:
+  return: "sourceId and files are required"
+  status: 400
   next: end

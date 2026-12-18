@@ -3,10 +3,13 @@ import logging
 import uuid
 import tempfile
 import shutil
+import time
+import zipfile
 import requests
 import hashlib
-from typing import List, Dict, Optional
+from typing import Callable, List, Dict, Optional, Tuple
 from datetime import datetime
+from app.core.config import settings
 from app.schemas import (
     CallbackRequest,
     FolderZipItem,
@@ -17,8 +20,17 @@ from app.schemas import (
     ZipTaskResponse,
 )
 from app.services.blob_storage import storage_provider, BlobStorageError
+from app.services.safe_paths import UnsafePathError, validate_key
 
 logger = logging.getLogger(__name__)
+
+HASH_CHUNK_BYTES = 1024 * 1024
+# One object at a time is held while it is added; larger ones spill to disk.
+SPOOL_MAX_BYTES = 8 * 1024 * 1024
+ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
+# Unix mode bits in the high word, as make_archive wrote them.
+ZIP_FILE_ATTRS = 0o100644 << 16
+ZIP_DIR_ATTRS = (0o040755 << 16) | 0x10
 
 # In-memory task store for zip tasks
 _zip_tasks: Dict[str, dict] = {}
@@ -81,14 +93,119 @@ def update_zip_task(task_id: str, **updates: object) -> None:
 
 
 def compute_file_hash(file_path: str) -> str:
-    hash_func = hashlib.sha1()
+    """SHA-256 of a file, as lowercase hex (64 characters)."""
+    hash_func = hashlib.sha256()
 
     with open(file_path, "rb") as file:
-        # Read the file in chunks of 8192 bytes
-        while chunk := file.read(8192):
+        while chunk := file.read(HASH_CHUNK_BYTES):
             hash_func.update(chunk)
 
     return hash_func.hexdigest()
+
+
+def _zip_date_time(modified: datetime) -> tuple[int, int, int, int, int, int]:
+    """Local date/time for a zip entry, as make_archive took it from the file mtime."""
+    local = time.localtime(modified.timestamp())
+    stamp = (
+        local.tm_year,
+        local.tm_mon,
+        local.tm_mday,
+        local.tm_hour,
+        local.tm_min,
+        local.tm_sec,
+    )
+    return max(stamp, ZIP_EPOCH)  # zip cannot store dates before 1980
+
+
+def _write_zip_entries(
+    zip_file: zipfile.ZipFile,
+    objects: List[Tuple[str, int, datetime]],
+    clean_prefix: str,
+    is_excluded: Callable[[str], bool],
+) -> Tuple[int, int, List[str], List[str]]:
+    """Stream each object into the archive, one at a time.
+
+    Only one object is held at a time, spooled to disk when large, so temporary
+    disk use stays at about the size of the archive plus the largest object.
+    Entry names are the keys relative to the prefix; a name that is not a plain
+    relative path is skipped and returned in unsafe_keys, so the archive holds
+    nothing that could unpack outside its folder.
+
+    Returns (added_count, failed_count, unsafe_keys, excluded_paths). failed_count
+    counts objects that could not be read from the store.
+    """
+    added = 0
+    failed = 0
+    unsafe_keys: List[str] = []
+    excluded_paths: List[str] = []
+    directories: set[str] = set()
+
+    def add_directory(relative_dir: str, modified: datetime) -> None:
+        if relative_dir in directories:
+            return
+        directories.add(relative_dir)
+        info = zipfile.ZipInfo(relative_dir + "/", date_time=_zip_date_time(modified))
+        info.external_attr = ZIP_DIR_ATTRS
+        zip_file.writestr(info, b"")
+
+    for key, size, modified in objects:
+        relative_path = key[len(clean_prefix) :]
+        if not relative_path:
+            # The prefix's own folder marker is the archive root; counted, as
+            # the earlier download-then-archive job counted it.
+            added += 1
+            continue
+        if is_excluded(relative_path):
+            excluded_paths.append(relative_path)
+            continue
+        try:
+            validate_key(relative_path)
+        except UnsafePathError as e:
+            logger.warning(f"Skipped {key!r}: {e}")
+            unsafe_keys.append(key)
+            continue
+
+        is_folder_marker = relative_path.endswith("/")
+        parts = relative_path.rstrip("/").split("/")
+        parent_count = len(parts) if is_folder_marker else len(parts) - 1
+        for i in range(1, parent_count + 1):
+            parent = "/".join(parts[:i])
+            if not is_excluded(parent):
+                add_directory(parent, modified)
+        if is_folder_marker:
+            added += 1
+            continue
+
+        try:
+            with tempfile.SpooledTemporaryFile(max_size=SPOOL_MAX_BYTES) as buffer:
+                storage_provider.download_fileobj(key, buffer)
+                buffer.seek(0)
+                info = zipfile.ZipInfo(
+                    relative_path, date_time=_zip_date_time(modified)
+                )
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info.external_attr = ZIP_FILE_ATTRS
+                # The size lets zipfile write a zip64 entry for objects over 2 GiB
+                info.file_size = size
+                with zip_file.open(info, "w") as entry:
+                    shutil.copyfileobj(buffer, entry, HASH_CHUNK_BYTES)
+            added += 1
+        except Exception as e:
+            logger.warning(f"Failed to add {key!r} to the archive: {e}")
+            failed += 1
+
+    return added, failed, unsafe_keys, excluded_paths
+
+
+def _require_free_space(folder: str, needed_bytes: int) -> None:
+    """Fail before writing when the temp folder cannot hold the archive."""
+    free = shutil.disk_usage(folder).free
+    if needed_bytes + settings.zip_disk_headroom_bytes > free:
+        raise BlobStorageError(
+            f"Not enough temporary disk space for the archive: needs about "
+            f"{needed_bytes} bytes plus {settings.zip_disk_headroom_bytes} headroom, "
+            f"{free} free in {folder}"
+        )
 
 
 def process_single_folder_zip(folder_item: FolderZipItem) -> FolderZipResult:
@@ -97,30 +214,12 @@ def process_single_folder_zip(folder_item: FolderZipItem) -> FolderZipResult:
     temp_dir = None
 
     try:
-        # Clean the s3_path - remove s3:// prefix if present
-        clean_s3_path = folder_item.s3_path
-        if clean_s3_path.startswith("s3://"):
-            parts = clean_s3_path.replace("s3://", "").split("/", 1)
-            if len(parts) > 1:
-                clean_s3_path = parts[1]
-            else:
-                clean_s3_path = parts[0]
+        # Strip any s3://bucket/ prefix and refuse unsafe keys
+        clean_s3_path = validate_key(folder_item.s3_path)
+        clean_s3_zip_path = validate_key(folder_item.s3_zip_path)
 
-        # Clean the s3_zip_path
-        clean_s3_zip_path = folder_item.s3_zip_path
-        if clean_s3_zip_path.startswith("s3://"):
-            parts = clean_s3_zip_path.replace("s3://", "").split("/", 1)
-            if len(parts) > 1:
-                clean_s3_zip_path = parts[1]
-            else:
-                clean_s3_zip_path = parts[0]
-
-        # Create temporary directory for downloads
-        temp_dir = tempfile.mkdtemp(prefix=f"zip_folder_{uuid.uuid4().hex[:8]}_")
-        local_folder_path = os.path.join(temp_dir, "folder_content")
-
-        logger.info(
-            f"Downloading folder {clean_s3_path} to temporary location {local_folder_path}"
+        clean_prefix = (
+            clean_s3_path if clean_s3_path.endswith("/") else clean_s3_path + "/"
         )
 
         # Create exclusion filter function
@@ -129,12 +228,47 @@ def process_single_folder_zip(folder_item: FolderZipItem) -> FolderZipResult:
                 relative_path, folder_item.excluded_folders or []
             )
 
-        # Download the folder with exclusion filter
-        successful_count, failed_count, download_results, excluded_paths = (
-            storage_provider.download_folder(
-                clean_s3_path, local_folder_path, exclusion_filter
-            )
+        objects = storage_provider.list_folder_objects(clean_prefix)
+        included_sizes = [
+            size
+            for key, size, _modified in objects
+            if not exclusion_filter(key[len(clean_prefix) :])
+        ]
+        included_bytes = sum(included_sizes)
+
+        # The archive is written straight from the store, one object at a time,
+        # so the temporary disk needs room for the archive and, while it is
+        # added, the largest single object.
+        temp_dir = tempfile.mkdtemp(prefix=f"zip_folder_{uuid.uuid4().hex[:8]}_")
+        _require_free_space(temp_dir, included_bytes + max(included_sizes, default=0))
+        temp_zip_path = os.path.join(temp_dir, "folder_content.zip")
+
+        logger.info(
+            f"Zipping {len(objects)} objects ({included_bytes} bytes) under "
+            f"{clean_prefix} into {temp_zip_path}"
         )
+
+        with zipfile.ZipFile(temp_zip_path, "w", zipfile.ZIP_DEFLATED) as zip_file:
+            successful_count, failed_count, unsafe_keys, excluded_paths = (
+                _write_zip_entries(zip_file, objects, clean_prefix, exclusion_filter)
+            )
+        if failed_count:
+            # An incomplete archive must not replace the last good one or get a
+            # new data_hash: fail, so the agency stays due and the next run
+            # tries again.
+            raise BlobStorageError(
+                f"{failed_count} objects under {clean_prefix} could not be read; "
+                "the archive was not uploaded"
+            )
+        skipped_note = None
+        if unsafe_keys:
+            # These keys fail on every run, so they are left out rather than
+            # blocking the agency's archive for good; the result says so.
+            skipped_note = (
+                f"Left out {len(unsafe_keys)} objects whose names are not plain "
+                f"relative paths: {unsafe_keys[:10]}"
+            )
+            logger.warning(skipped_note)
 
         # Extract unique excluded subfolders from excluded paths
         excluded_subfolders_found = []
@@ -151,13 +285,7 @@ def process_single_folder_zip(folder_item: FolderZipItem) -> FolderZipResult:
                 f"No files found in {clean_s3_path}, creating zip with empty folder"
             )
 
-        # Create zip file in temp directory
-        base_name = os.path.join(temp_dir, "folder_content")
-
-        shutil.make_archive(base_name, "zip", local_folder_path)
-        temp_zip_path = base_name + ".zip"
-
-        logger.info(f"Creating zip file {temp_zip_path} with {successful_count} files")
+        logger.info(f"Created zip file {temp_zip_path} with {successful_count} entries")
 
         # Get zip file size
         zip_size = os.path.getsize(temp_zip_path)
@@ -183,6 +311,7 @@ def process_single_folder_zip(folder_item: FolderZipItem) -> FolderZipResult:
             ),  # At least 1 for the empty folder case
             excluded_subfolders=excluded_subfolders_found,
             data_hash=hashed,
+            error_message=skipped_note,
         )
 
     except BlobStorageError as e:

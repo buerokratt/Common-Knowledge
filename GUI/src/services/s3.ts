@@ -52,6 +52,8 @@ export interface RegisterUploadedFilesRequest {
 export interface FileUploadInfo {
   path: string;
   content_type?: string;
+  // Exact size in bytes; signed into the upload URL
+  content_length: number;
 }
 
 export interface GetUploadUrlsRequest {
@@ -93,9 +95,11 @@ export const createSourceWithFiles = async (
   files: File[]
 ): Promise<CreateSourceWithFilesResponse> => {
   // Create file metadata with names and content types
+  // size is signed into each upload URL, so the store accepts only that file
   const fileData = files.map((file) => ({
     name: file.name,
     contentType: getContentType(file),
+    size: file.size,
   }));
 
   const response = await apiDev.post(
@@ -271,9 +275,11 @@ export const createSourceWithFilesForExistingSource = async (
   sourceId: string;
   fileUploadUrls: Array<UploadUrlItem>;
 }> => {
+  // size is signed into each upload URL, so the store accepts only that file
   const filesData = files.map((file) => ({
     name: file.name,
     contentType: getContentType(file),
+    size: file.size,
   }));
 
   const response = await apiDev.post(
