@@ -247,8 +247,14 @@ AZURE_SEARCH_ENDPOINT line to set.
 
 {{- define "ckb.ruuterInternal.constantsIni" -}}
 {{- $ini := .Files.Get "constants.ini" -}}
-{{- if regexMatch "(?m)^CENTOPS_API_(KEY|SECRET)=\\S" $ini -}}
-{{- fail "constants.ini must keep CENTOPS_API_KEY and CENTOPS_API_SECRET empty: it is rendered into a ConfigMap. Give them as ruuterInternal.centops instead" -}}
+{{- /* constants.ini is copied into ConfigMaps as it is, comments included. So
+  every line that mentions CENTOPS_API (a comment, an escaped or split key,
+  any separator) must be the empty assignment itself. The line is not
+  printed: it may hold the secret. */}}
+{{- range regexSplit "\r\n|\r|\n" $ini -1 -}}
+{{- if and (contains "CENTOPS_API" .) (not (regexMatch "^CENTOPS_API_(KEY|SECRET)=[ \t]*$" .)) -}}
+{{- fail "constants.ini must keep CENTOPS_API_KEY and CENTOPS_API_SECRET empty (exactly \"CENTOPS_API_KEY=\" and \"CENTOPS_API_SECRET=\", no other line mentioning them): it is copied into ConfigMaps. Give them as ruuterInternal.centops instead" -}}
+{{- end -}}
 {{- end -}}
 {{- $domain := .Values.ruuterInternal.chatbotWidgetDomainId | default "" | trim -}}
 {{- if $domain -}}
