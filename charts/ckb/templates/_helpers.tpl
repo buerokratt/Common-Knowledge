@@ -343,6 +343,21 @@ certificates anew, and restarts OpenSearch and search-service, when it changes.
 {{ .Values.opensearch.nameOverride | default "opensearch-node" }}|{{ .Release.Namespace }}|{{ .Values.opensearch.tls.nodeDn }}|{{ .Values.opensearch.tls.adminDn }}|{{ .Values.opensearch.tls.existingSecret }}
 {{- end -}}
 
+{{/*
+Pod annotation that restarts OpenSearch and search-service when their
+certificates change: the inputs above, plus the CA and node certificate the
+Secret holds now, so a rotated existing Secret counts too. Rendering without
+access to the cluster sees only the inputs.
+*/}}
+{{- define "ckb.opensearch.certChecksum" -}}
+{{- $secret := lookup "v1" "Secret" .Release.Namespace (include "ckb.opensearch.tlsSecretName" .) -}}
+{{- $data := dict -}}
+{{- if $secret -}}
+{{- $data = $secret.data | default dict -}}
+{{- end -}}
+{{- printf "%s|%s|%s" (include "ckb.opensearch.certInputs" .) (get $data "ca.crt") (get $data "node.crt") | sha256sum -}}
+{{- end -}}
+
 {{/* RabbitMQ: Secret with the keys "username" and "password". */}}
 {{- define "ckb.rabbitmq.secretName" -}}
 {{- if .Values.rabbitmq.auth.create -}}

@@ -678,13 +678,23 @@ also refuses the search trigger without `azure_blob` or without an `https://`
 
      The same call with `internalusers/admin` (and `"backend_roles":[]`)
      changes admin's. If the admin password is lost: the admin certificate
-     is not mounted in the pod, so take `admin.crt` and `admin.key` from the
-     `<release>-opensearch-tls` Secret (`kubectl get secret ... -o
-     jsonpath='{.data.admin\.key}' | base64 -d`), convert the key to PKCS#8
-     (`openssl pkcs8 -topk8 -nocrypt -in admin.key`), copy both into the pod
-     (`kubectl cp`, to `/tmp`), load a new `internal_users.yml` with
-     `plugins/opensearch-security/tools/securityadmin.sh -f <file> -t internalusers -icl -nhnv -cacert config/certs/ca.crt -cert /tmp/admin.crt -key /tmp/<pkcs8 key>`,
-     and delete both files from `/tmp` afterwards.
+     is not mounted in the pod, and it overrides every security setting, so
+     handle it in a private temporary directory:
+
+     ```bash
+     D=$(umask 077 && mktemp -d) && cd "$D"
+     kubectl -n <namespace> get secret <release>-opensearch-tls -o jsonpath='{.data.admin\.crt}' | base64 -d > admin.crt
+     kubectl -n <namespace> get secret <release>-opensearch-tls -o jsonpath='{.data.admin\.key}' | base64 -d \
+       | openssl pkcs8 -topk8 -nocrypt -out admin-pkcs8.key
+     POD=$(kubectl -n <namespace> get pod -l app=opensearch-node -o name | cut -d/ -f2)
+     kubectl -n <namespace> cp admin.crt "$POD:/tmp/admin.crt"
+     kubectl -n <namespace> cp admin-pkcs8.key "$POD:/tmp/admin-pkcs8.key"
+     ```
+
+     In the pod, load a new `internal_users.yml` with
+     `plugins/opensearch-security/tools/securityadmin.sh -f <file> -t internalusers -icl -nhnv -cacert config/certs/ca.crt -cert /tmp/admin.crt -key /tmp/admin-pkcs8.key`.
+     Then delete the two files from the pod's `/tmp` and the local
+     directory (`cd - && rm -r "$D"`).
 
    - Never `--set` an item of `contentExternal.env`: Helm replaces the whole
      list, silently dropping `CONTENT_SINK` and `CHUNK_PROFILE`. Use

@@ -15,7 +15,7 @@ spec:
       {{- if .Values.opensearch.enabled }}
       annotations:
         # Restarts it with OpenSearch's new CA when the certificates are made anew.
-        checksum/opensearch-certs: {{ include "ckb.opensearch.certInputs" . | sha256sum }}
+        checksum/opensearch-certs: {{ include "ckb.opensearch.certChecksum" . }}
       {{- end }}
     spec:
       restartPolicy: {{ .Values.searchService.restartPolicy }}

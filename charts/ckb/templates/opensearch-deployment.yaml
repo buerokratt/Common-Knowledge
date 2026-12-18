@@ -8,9 +8,10 @@
 {{- fail (printf "opensearch.tls.nodeDn and adminDn must each be a single CN=<name>; got %q" .) }}
 {{- end }}
 {{- end }}
-{{- /* A values file from before may still carry plugins.security.disabled. */}}
+{{- /* A values file from before may still carry plugins.security.disabled;
+  the image's DISABLE_* switches would turn the same settings off. */}}
 {{- range .Values.opensearch.env }}
-{{- if hasPrefix "plugins.security." .name }}
+{{- if or (hasPrefix "plugins.security." .name) (has .name (list "DISABLE_SECURITY_PLUGIN" "DISABLE_INSTALL_DEMO_CONFIG")) }}
 {{- fail (printf "opensearch.env must not set %s: the chart sets the security plugin up" .name) }}
 {{- end }}
 {{- end }}
@@ -28,7 +29,7 @@ spec:
       labels:
         app: {{ $name }}
       annotations:
-        checksum/opensearch-certs: {{ include "ckb.opensearch.certInputs" . | sha256sum }}
+        checksum/opensearch-certs: {{ include "ckb.opensearch.certChecksum" . }}
     spec:
       initContainers:
         # internal_users.yml with bcrypt hashes of the two passwords, made with
