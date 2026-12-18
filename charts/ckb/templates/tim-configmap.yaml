@@ -17,7 +17,7 @@ data:
 
     logging.level.root={{ .Values.tim.config.logging_level_root }}
 
-    spring.datasource.url=jdbc:postgresql://tim-postgresql:5432/tim
+    spring.datasource.url=jdbc:postgresql://tim-postgresql:5432/tim{{ include "ckb.jdbcSslParam" .Values.timPostgresql.sslMode }}
     spring.datasource.username={{ .Values.global.tim_postgresql.auth.username }}
     spring.datasource.password=${POSTGRES_PASSWORD}
     spring.datasource.driver-class-name=org.postgresql.Driver

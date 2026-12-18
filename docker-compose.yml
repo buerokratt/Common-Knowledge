@@ -134,10 +134,11 @@ services:
     image: postgres:14.1
     environment:
       - POSTGRES_USER=byk
-      - POSTGRES_PASSWORD=01234
+      - POSTGRES_PASSWORD=${CKB_DB_PASSWORD:?set CKB_DB_PASSWORD in .env}
       - POSTGRES_DB=ckb_db
     ports:
-      - 5432:5432
+      # 127.0.0.1: host access only. Containers use the bykstack network.
+      - "127.0.0.1:5432:5432"
     volumes:
       - ./data:/var/lib/postgresql/data
     networks:
@@ -161,7 +162,7 @@ services:
     volumes:
       - seaweedfs_data:/data
     ports:
-      - "8334:8333"
+      - "${SEAWEEDFS_BIND:-127.0.0.1}:8334:8333"
     networks:
       - bykstack
     healthcheck:
@@ -242,13 +243,14 @@ services:
     environment:
       - server.port=8087
       - sqlms.datasources.[0].name=byk
-      # - sqlms.datasources.[0].jdbcUrl=jdbc:postgresql://database:5432/users_db // For Local Use
-      - sqlms.datasources.[0].jdbcUrl=jdbc:postgresql://171.22.247.13:5433/byk
-      - sqlms.datasources.[0].username=byk
-      - sqlms.datasources.[0].password=2nH09n6Gly
+      # The chatbot's users database, see USERS_DB_* in .env.example. Optional
+      # (no :?) so the rest of the stack starts without it.
+      - sqlms.datasources.[0].jdbcUrl=${USERS_DB_URL:-}
+      - sqlms.datasources.[0].username=${USERS_DB_USER:-}
+      - sqlms.datasources.[0].password=${USERS_DB_PASSWORD:-}
       - logging.level.org.springframework.boot=INFO
     ports:
-      - 8087:8087
+      - "127.0.0.1:8087:8087"
     volumes:
       - ./DSL/Resql:/DSL
     networks:
@@ -264,10 +266,10 @@ services:
       - sqlms.datasources.[0].name=byk
       - sqlms.datasources.[0].jdbcUrl=jdbc:postgresql://database:5432/ckb_db
       - sqlms.datasources.[0].username=byk
-      - sqlms.datasources.[0].password=01234
+      - sqlms.datasources.[0].password=${CKB_DB_PASSWORD:?set CKB_DB_PASSWORD in .env}
       - logging.level.org.springframework.boot=INFO
     ports:
-      - 8090:8090
+      - "127.0.0.1:8090:8090"
     volumes:
       - ./DSL/Resql:/DSL
     networks:
@@ -422,8 +424,8 @@ services:
     volumes:
       - opensearch-data:/usr/share/opensearch/data
     ports:
-      - 9200:9200
-      - 9600:9600
+      - "127.0.0.1:9200:9200"
+      - "127.0.0.1:9600:9600"
     networks:
       - bykstack
 
@@ -453,7 +455,14 @@ services:
       - tim-postgresql
     environment:
       - SECURITY_ALLOWLIST_JWT=ruuter,ruuter-internal,data-mapper,resql,tim,tim-postgresql,chat-widget,127.0.0.1,::1
-      - JWT_INTEGRATION_SIGNATURE_KEY_STORE_PASSWORD=defaultpassword
+      # TIM generates its keystore with KEY_PASS at startup, then opens it with
+      # the second variable, so the two must be the same.
+      - KEY_PASS=${TIM_KEYSTORE_PASSWORD:?set TIM_KEYSTORE_PASSWORD in .env}
+      - JWT_INTEGRATION_SIGNATURE_KEY_STORE_PASSWORD=${TIM_KEYSTORE_PASSWORD:?set TIM_KEYSTORE_PASSWORD in .env}
+      # TIM's built-in default goes through the host (host.docker.internal:9876),
+      # which a port published on 127.0.0.1 does not accept.
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://tim-postgresql:5432/tim
+      - SPRING_DATASOURCE_PASSWORD=${TIM_DB_PASSWORD:?set TIM_DB_PASSWORD in .env}
     ports:
       - 8085:8085
     networks:
@@ -468,13 +477,12 @@ services:
     image: postgres:14.1
     environment:
       - POSTGRES_USER=tim
-      - POSTGRES_PASSWORD=123
+      - POSTGRES_PASSWORD=${TIM_DB_PASSWORD:?set TIM_DB_PASSWORD in .env}
       - POSTGRES_DB=tim
-      - POSTGRES_HOST_AUTH_METHOD=trust
     volumes:
       - ./tim-db:/var/lib/postgresql/data
     ports:
-      - 9876:5432
+      - "127.0.0.1:9876:5432"
     networks:
       - bykstack
 
@@ -491,7 +499,7 @@ services:
       - ./scrapper:/app
       - ./constants.ini:/constants.ini:ro
     environment:
-      - BROKER_URL=pyamqp://admin:admin@rabbit-scrapper/scrapper
+      - BROKER_URL=pyamqp://${RABBITMQ_USER:?set RABBITMQ_USER in .env}:${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}@rabbit-scrapper/scrapper
     depends_on:
       - rabbit-scrapper
     networks:
@@ -508,7 +516,7 @@ services:
       - ./scrapper:/app
       - ./constants.ini:/constants.ini:ro
     environment:
-      - BROKER_URL=pyamqp://admin:admin@rabbit-scrapper/scrapper
+      - BROKER_URL=pyamqp://${RABBITMQ_USER:?set RABBITMQ_USER in .env}:${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}@rabbit-scrapper/scrapper
     depends_on:
       - rabbit-scrapper
     networks:
@@ -689,12 +697,12 @@ services:
     container_name: rabbit-scrapper
     entrypoint: ["sh", "-c", "mkdir -p /etc/rabbitmq/conf.d && echo 'deprecated_features.permit.transient_nonexcl_queues = true' > /etc/rabbitmq/conf.d/10-deprecated.conf && exec docker-entrypoint.sh rabbitmq-server"]
     environment:
-      - RABBITMQ_DEFAULT_USER=admin
-      - RABBITMQ_DEFAULT_PASS=admin
+      - RABBITMQ_DEFAULT_USER=${RABBITMQ_USER:?set RABBITMQ_USER in .env}
+      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}
       - RABBITMQ_DEFAULT_VHOST=scrapper
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
     networks:
       - bykstack
 

@@ -48,6 +48,11 @@ spec:
             - name: {{ .name }}
               value: {{ tpl (toString .value) $ | quote }}
             {{- end }}
+            - name: SQLMS_DATASOURCES_0_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ckb.database.secretName" . }}
+                  key: password
           resources:
             {{- toYaml .Values.resqlCkb.resources | nindent 12 }}
 {{- end }}
