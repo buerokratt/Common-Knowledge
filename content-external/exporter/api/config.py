@@ -1211,9 +1211,15 @@ def get_vault_secrets(settings: Settings) -> AzureBlobSecrets:
         raise StoreError(
             sanitize_sensitive_text(f"Vault request for {path} failed: {exc}")
         ) from exc
+    except requests.RequestException as exc:
+        # A broken response (e.g. ChunkedEncodingError) may pass on a retry;
+        # a malformed URL (the ValueError subclasses) will not.
+        raise StoreError(
+            sanitize_sensitive_text(f"Vault request for {path} failed: {exc}"),
+            permanent=isinstance(exc, ValueError),
+        ) from exc
     except OSError as exc:
-        # Any other request error, and a CA bundle requests cannot read (a
-        # plain OSError), is the configuration's: retrying cannot help.
+        # requests raises a plain OSError for a CA bundle it cannot read.
         raise ConfigurationError(
             sanitize_sensitive_text(
                 f"Vault request for {path} could not be made ({exc}): "

@@ -281,6 +281,17 @@ fi
 # Vault itself says whether it is initialised, so an interrupted first run,
 # or a lost vault-init-data volume, never leads to a second sys/init.
 if [ "$INITIALIZED" != "true" ]; then
+    # Keys already on this volume belong to a Vault that was initialised:
+    # this one may be that Vault with its storage missing, or another Vault.
+    # Initialising it would replace the only copy of those keys.
+    for FILE in "$UNSEAL_FILE" "$RECOVERY_FILE"; do
+        if [ -s "$FILE" ] && jq -e '((.keys // []) + (.recovery_keys // [])) | length > 0' "$FILE" >/dev/null 2>&1; then
+            echo "Vault at $VAULT_ADDR is not initialised, but $FILE holds keys from an earlier setup." >&2
+            echo "vault-init changes nothing. Check that Vault's storage volume is mounted and VAULT_ADDR is CKB's Vault." >&2
+            echo "If that Vault was reset on purpose, move $FILE off the volume, then run vault-init again." >&2
+            exit 1
+        fi
+    done
     echo "=== FIRST TIME SETUP ==="
     echo "Initializing Vault (seal: $SEAL_TYPE)..."
     if [ "$SEAL_TYPE" = "shamir" ]; then
@@ -390,8 +401,9 @@ for ENTRY in $ROLES; do
         echo "Could not get credentials for $RNAME" >&2
         exit 1
     fi
-    printf '%s' "$ROLE_ID" > "$CREDS/${ROLE}_role_id"
-    printf '%s' "$SECRET_ID" > "$CREDS/${ROLE}_secret_id"
+    # umask 027: the files are never readable by others, not even briefly.
+    (umask 027 && printf '%s' "$ROLE_ID" > "$CREDS/${ROLE}_role_id" \
+        && printf '%s' "$SECRET_ID" > "$CREDS/${ROLE}_secret_id")
 
     chmod 640 "$CREDS/${ROLE}_role_id" "$CREDS/${ROLE}_secret_id"
     echo "Credentials written for $ROLE"

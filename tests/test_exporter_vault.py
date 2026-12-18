@@ -334,3 +334,26 @@ def test_an_unreadable_vault_ca_bundle_is_a_configuration_error(
 
     with pytest.raises(ConfigurationError, match="CKB_VAULT_CACERT"):
         get_vault_secrets(settings)
+
+
+@pytest.mark.parametrize(
+    ("error", "permanent"),
+    [
+        (requests.exceptions.ChunkedEncodingError("connection broken"), False),
+        (requests.exceptions.MissingSchema("no scheme"), True),
+    ],
+    ids=["chunked-encoding", "missing-schema"],
+)
+def test_other_request_errors_are_store_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    token_file: Path,
+    error: Exception,
+    permanent: bool,
+) -> None:
+    _fake_vault(monkeypatch, error)
+
+    with pytest.raises(StoreError) as excinfo:
+        get_vault_secrets(_settings(tmp_path, token_file))
+
+    assert excinfo.value.permanent is permanent
