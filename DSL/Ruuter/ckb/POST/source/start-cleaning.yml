@@ -17,6 +17,8 @@ getSource:
   call: http.get
   args:
     url: "[#CKB_RUUTER_INTERNAL]/source/get"
+    headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_SERVICE_KEY]"
     query:
       baseId: ${incoming.body.source_id}
   result: sourceResult
@@ -92,6 +94,8 @@ getAgency:
   call: http.get
   args:
     url: "[#CKB_RUUTER_INTERNAL]/agency/get"
+    headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_SERVICE_KEY]"
     query:
       baseId: ${agency_base_id}
   result: agencyResult
