@@ -7,13 +7,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
+    UV_PYTHON_INSTALL_DIR=/opt/uv-python \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
     PATH="/opt/venv/bin:$PATH"
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /uvx /usr/local/bin/
 
+RUN groupadd --gid 10001 app && useradd --uid 10001 --gid app --create-home app
+
 WORKDIR /app
-RUN mkdir /scrapped-data
+RUN install -d -o app -g app /scrapped-data
 
 COPY pyproject.toml uv.lock /app/
 RUN uv sync --frozen --no-dev --no-install-project --extra scrapper
@@ -25,14 +28,16 @@ COPY netguard/ /opt/shared/netguard/
 ENV PYTHONPATH=/opt/shared
 
 FROM build AS server
+USER 10001:10001
 
 EXPOSE 8080
 CMD ["uvicorn", "api.app:app", "--port", "8080", "--host", "0.0.0.0"]
 
 FROM build AS celery
 
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN playwright install-deps
 RUN playwright install
-
+USER 10001:10001
 
 CMD ["celery", "-A", "worker.tasks", "worker", "--loglevel=INFO", "-E"]

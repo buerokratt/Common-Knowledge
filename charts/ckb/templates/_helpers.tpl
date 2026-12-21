@@ -414,3 +414,8 @@ scrapperCelery.env is used instead if there is one.
 {{- end }}
 {{- end -}}
 {{- end -}}
+
+{{/* Match the user and group of the application's runtime image. */}}
+{{- define "ckb.containerSecurityContext" -}}
+{{- toYaml (merge (dict "runAsUser" .uid "runAsGroup" .uid) .settings) -}}
+{{- end -}}

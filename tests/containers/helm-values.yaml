@@ -1,0 +1,20 @@
+# Dummy credentials for offline Helm rendering only.
+database:
+  secret:
+    keys:
+      POSTGRES_PASSWORD: placeholder
+rabbitmq:
+  auth:
+    password: placeholder
+tim:
+  config:
+    jwt_keystore_password: placeholder
+    oauth2_client_secret: placeholder
+timPostgresql:
+  secret:
+    keys:
+      POSTGRES_PASSWORD: placeholder
+opensearch:
+  security:
+    adminPassword: placeholder
+    searchServicePassword: placeholder

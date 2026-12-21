@@ -497,11 +497,52 @@ def test_an_explicit_manifest_store_is_never_warned_about(
 
 
 # --------------------------------------------------------------------------
-# Startup warning for an unconfigured destination
+# External S3 endpoint and startup warnings
 # --------------------------------------------------------------------------
 
+
+@pytest.mark.parametrize(
+    "endpoint", ["", "https://store.invalid:9000", "https://store.invalid/path/"]
+)
+def test_external_s3_preserves_valid_settings(endpoint: str) -> None:
+    settings = _settings(
+        external_s3_endpoint_url=endpoint, s3_endpoint_url="http://internal:9000"
+    )
+    assert settings.external_s3_endpoint_url == endpoint
+    assert settings.s3_endpoint_url == "http://internal:9000"
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://store.invalid",
+        "ftp://store.invalid",
+        "store.invalid",
+        "https://",
+        "https:///path",
+        "https://:9000",
+        "https://store.invalid:99999",
+        "https://store.invalid:bad",
+    ],
+)
+def test_external_s3_requires_https(endpoint: str) -> None:
+    with pytest.raises(ValidationError, match="EXTERNAL_S3_ENDPOINT_URL"):
+        _settings(external_s3_endpoint_url=endpoint)
+
+
+def test_external_s3_startup_error_hides_url(
+    clean_env: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv(WORK_DIR_ENV, "/tmp/export")
+    monkeypatch.setenv("CKB_RUUTER_INTERNAL", "http://internal")
+    monkeypatch.setenv("EXTERNAL_S3_ENDPOINT_URL", "http://private-host.invalid")
+    with pytest.raises(ConfigurationError, match="EXTERNAL_S3_ENDPOINT_URL") as error:
+        load_settings(constants_files=[])
+    assert "private-host" not in str(error.value) + caplog.text
+
+
 _COMPLETE_S3_DESTINATION: dict[str, object] = {
-    "external_s3_endpoint_url": "http://minio:9000",
+    "external_s3_endpoint_url": "https://minio:9000",
     "external_s3_bucket_name": "content-external",
     "external_s3_access_key_id": SecretStr("writer"),
     "external_s3_secret_access_key": SecretStr("writer-secret"),

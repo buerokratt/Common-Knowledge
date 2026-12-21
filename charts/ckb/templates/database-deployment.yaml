@@ -15,6 +15,9 @@ spec:
       labels:
         app: database
     spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: database
           image: "{{ .Values.database.image.repository }}:{{ .Values.database.image.tag }}"

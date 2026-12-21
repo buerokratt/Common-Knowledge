@@ -8,6 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
+    UV_PYTHON_INSTALL_DIR=/opt/uv-python \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
     PATH="/opt/venv/bin:$PATH"
 
@@ -17,8 +18,10 @@ RUN apt-get update && apt-get install --no-install-recommends -y \
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /uvx /usr/local/bin/
 
+RUN groupadd --gid 10001 app && useradd --uid 10001 --gid app --create-home app
+
 WORKDIR /app
-RUN mkdir /scrapped-data
+RUN install -d -o app -g app /scrapped-data
 
 COPY pyproject.toml uv.lock /app/
 RUN uv sync --frozen --no-dev --no-install-project --extra cleaning
@@ -36,6 +39,7 @@ RUN uv pip install --python /opt/venv/bin/python /tmp/en_core_web_sm-3.8.0-py3-n
 COPY cleaning/ /app/
 # Shared outbound-request guard (also used by the scrapper).
 COPY netguard/ /app/netguard/
+USER 10001:10001
 
 EXPOSE 8123
 

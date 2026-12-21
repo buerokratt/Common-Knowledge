@@ -31,8 +31,12 @@ spec:
         - name: {{ .Values.cleaningServer.nameOverride }}
           image: "{{ .Values.cleaningServer.image.repository }}:{{ .Values.cleaningServer.image.tag }}"
           imagePullPolicy: {{ .Values.cleaningServer.image.pullPolicy }}
+          securityContext:
+            {{- include "ckb.containerSecurityContext" (dict "settings" .Values.containerSecurityContext "uid" 10001) | nindent 12 }}
           command: ["celery", "-A", "worker.tasks", "worker", "--loglevel=INFO"]
           env:
+            - name: HOME
+              value: /tmp
             {{- range .Values.cleaningServer.env }}
             - name: {{ .name }}
               value: {{ .value | quote }}
@@ -40,14 +44,18 @@ spec:
           ports:
             - containerPort: {{ .Values.cleaningServer.service.port }}
           volumeMounts:
+            - name: tmp
+              mountPath: /tmp
             - name: constants-config
               mountPath: /app/constants.ini
               subPath: constants.ini
           {{- if .Values.cleaningServer.volumes.enabled }}
             - name: dsl2
-              mountPath: scrapped-data
+              mountPath: /scrapped-data
           {{- end }}
       volumes:
+        - name: tmp
+          emptyDir: {}
         - name: constants-config
           configMap:
             name: {{ .Values.cleaningServer.nameOverride }}-config

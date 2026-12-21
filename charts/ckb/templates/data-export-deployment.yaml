@@ -19,6 +19,8 @@ spec:
         - name: {{ .Values.dataExport.nameOverride | default "data-export" }}
           image: "{{ .Values.dataExport.image.repository }}:{{ .Values.dataExport.image.tag }}"
           imagePullPolicy: {{ .Values.dataExport.image.pullPolicy }}
+          securityContext:
+            {{- include "ckb.containerSecurityContext" (dict "settings" .Values.containerSecurityContext "uid" 10001) | nindent 12 }}
           command: {{ toJson .Values.dataExport.command }}
           ports:
             - containerPort: {{ .Values.dataExport.service.targetPort }}
@@ -30,10 +32,14 @@ spec:
             {{- end }}
           {{- end }}
           volumeMounts:
+            - name: export-work
+              mountPath: /exported-data
             - name: constants-config
               mountPath: /app/constants.ini
               subPath: constants.ini
       volumes:
+        - name: export-work
+          emptyDir: {}
         - name: constants-config
           configMap:
             name: {{ .Values.dataExport.nameOverride | default "data-export" }}-config

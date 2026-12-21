@@ -31,6 +31,9 @@ spec:
       annotations:
         checksum/opensearch-certs: {{ include "ckb.opensearch.certChecksum" . }}
     spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       initContainers:
         # internal_users.yml with bcrypt hashes of the two passwords, made with
         # the security plugin's own hash tool so the passwords can come from

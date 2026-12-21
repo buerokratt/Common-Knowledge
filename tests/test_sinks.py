@@ -663,7 +663,7 @@ def test_the_factory_builds_the_object_store_sink() -> None:
         content_sink="object_store",
         content_external_store_backend="s3",
         content_external_prefix="content",
-        external_s3_endpoint_url="http://store.invalid:9000",
+        external_s3_endpoint_url="https://store.invalid:9000",
         external_s3_bucket_name="agency-content",
         external_s3_access_key_id=SecretStr("key"),
         external_s3_secret_access_key=SecretStr("secret"),

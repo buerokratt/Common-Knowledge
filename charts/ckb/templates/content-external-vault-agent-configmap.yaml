@@ -48,6 +48,8 @@ data:
         config = {
           path = "/agent/out/token"
           mode = 0640
+          # The sink otherwise resets the file group to the agent's primary GID.
+          group = {{ required "Vault Agent requires contentExternal.podSecurityContext.fsGroup" .Values.contentExternal.podSecurityContext.fsGroup | int }}
         }
       }
     }

@@ -7,6 +7,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
+    UV_PYTHON_INSTALL_DIR=/opt/uv-python \
+    LOG_FILE_PATH=/tmp/app.log \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
     PATH="/opt/venv/bin:$PATH"
 
@@ -19,15 +21,12 @@ WORKDIR /app
 ARG APP_UID=10001
 RUN groupadd --system --gid "${APP_UID}" app \
     && useradd --system --uid "${APP_UID}" --gid app --no-create-home app \
-    && mkdir -p /scrapped-data /app/data \
-    && chown app:app /scrapped-data /app/data
+    && install -d -o app -g app /scrapped-data /app/data /source
 
 COPY pyproject.toml uv.lock /app/
 RUN uv sync --frozen --no-dev --no-install-project --extra file-processing
 
-COPY --chown=app:app file-processing/ /app/
-# app.log is written to the working directory.
-RUN chown app:app /app
+COPY file-processing/ /app/
 
 USER app
 

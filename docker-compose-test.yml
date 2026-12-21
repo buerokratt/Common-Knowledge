@@ -100,6 +100,8 @@ services:
   # The cleaning server reads it at VAULT_TOKEN_PATH just as in production.
   cleaning-server-test:
     container_name: cleaning-server-test
+    # Keep the image's non-root UID and share pytest's bind-mount group.
+    group_add: ["${CLEANING_TEST_GID:-10001}"]
     build:
       context: .
       dockerfile: cleaning/Dockerfile

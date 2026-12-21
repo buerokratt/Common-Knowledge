@@ -414,9 +414,11 @@ class TestCleanSourceAsyncEndToEnd:
             return f"scrapped-data/{rel}"
 
         # logs_path for SourceCleaningTask is plain Path — container-side
-        log_container = to_container(scrapped_dir / "clean-source.log")
+        log_file = scrapped_dir / "clean-source.log"
+        log_container = to_container(log_file)
         # Touch the log file so it exists for EntityToClean FilePath validation
-        (scrapped_dir / "clean-source.log").touch()
+        log_file.touch()
+        log_file.chmod(0o660)
 
         # clean_source_task builds fallback_directory as:
         #   /scrapped-data / agency_base_id / sourceBaseId / baseId
@@ -429,6 +431,7 @@ class TestCleanSourceAsyncEndToEnd:
         dir_name = scrapped_dir.name  # e.g. "test-1774339..."
         fallback_sub = scrapped_dir / "async-src" / "async-file"
         fallback_sub.mkdir(parents=True, exist_ok=True)
+        fallback_sub.chmod(0o2770)
 
         payload = {
             "source_base_id": "src-async-001",

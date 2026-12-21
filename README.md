@@ -208,6 +208,10 @@ Database connection and inter-service URLs are already wired in `docker-compose.
 
 ### Step 4 — Start the stack
 
+Ensure UID/GID `10001:10001` can write to `./scrapped-data`, `./exported-data` and any
+`content-external-work` volume you reuse. Compose sets ownership of `./search-data`
+automatically. Keep it readable by search-service (UID `1001`).
+
 ```bash
 docker-compose up -d          # builds CKB-owned images, starts everything (incl. the step-2 images)
 docker-compose ps             # watch until services are Up / healthy

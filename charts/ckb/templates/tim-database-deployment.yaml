@@ -15,6 +15,9 @@ spec:
       labels:
         app: {{ .Values.timPostgresql.nameOverride | default "tim-postgresql" }}
     spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: {{ .Values.timPostgresql.nameOverride | default "tim-postgresql" }}
           image: "{{ .Values.timPostgresql.image.repository }}:{{ .Values.timPostgresql.image.tag }}"

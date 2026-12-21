@@ -15,6 +15,9 @@ spec:
       labels:
         app: {{ .Values.ruuter.nameOverride | default "ruuter" }}
     spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       initContainers:
         - name: git-clone
           image: alpine/git:latest

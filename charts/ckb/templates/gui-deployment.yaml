@@ -26,6 +26,14 @@ spec:
           env:
             - name: REACT_APP_CSP
               value: {{ required "gui.env must include REACT_APP_CSP" $csp | quote }}
+          securityContext:
+            {{- include "ckb.containerSecurityContext" (dict "settings" .Values.containerSecurityContext "uid" 101) | nindent 12 }}
           ports:
             - containerPort: {{ .Values.gui.service.port }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
 {{- end }}

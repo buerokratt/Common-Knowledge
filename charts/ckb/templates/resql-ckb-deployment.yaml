@@ -15,6 +15,9 @@ spec:
       labels:
         app: {{ .Values.resqlCkb.nameOverride | default "resql-ckb" }}
     spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       volumes:
       - name: dsl
         emptyDir: {}
