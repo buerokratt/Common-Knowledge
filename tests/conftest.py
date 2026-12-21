@@ -61,6 +61,11 @@ VAULT_ROOT_TOKEN = "root"
 CLEANING_HOST_URL = "http://localhost:18001"
 MOCK_RUUTER_HOST_URL = "http://localhost:18089"
 
+# The key cleaning-server-test accepts: CKB_RUUTER_INTERNAL_SERVICE_KEY in
+# docker-compose-test.yml. A test-only value, not a real key.
+CLEANING_TEST_KEY = "cleaning-test-key"
+CLEANING_KEY_HEADERS = {"x-ruuter-service-key": CLEANING_TEST_KEY}
+
 # Vault KV path that cleaning-server reads (matches VAULT_SECRET_PATH env var)
 VAULT_SECRET_PATH = "llm/connections/azure_openai/cleaner"
 

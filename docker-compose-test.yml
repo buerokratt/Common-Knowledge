@@ -116,6 +116,9 @@ services:
       - VAULT_SECRET_PATH=llm/connections/azure_openai/cleaner
       - LANGUAGES=["est","rus","eng"]
       - SKIP_CLEANUP=true
+      # Test-only key the tests send as Ruuter-internal (CLEANING_TEST_KEY in
+      # tests/conftest.py). Not a real key.
+      - CKB_RUUTER_INTERNAL_SERVICE_KEY=cleaning-test-key
     networks:
       - cleaning-test-network
     depends_on:
