@@ -65,7 +65,7 @@ const SourceSettings: FC = () => {
   const [isInitialized, setIsInitialized] = useState(false);
 
   // Fetch source data
-  const { data: sourceData, isLoading } = useQuery({
+  const { data: sourceData, isLoading, isFetching } = useQuery({
     queryKey: ['source', sourceId],
     queryFn: () => getSource(sourceId!),
     enabled: !!sourceId,
@@ -233,9 +233,12 @@ const SourceSettings: FC = () => {
     return settings;
   };
 
-  // Initialize settings only once when data is loaded
+  // Initialize settings only once when data is loaded. Wait for the fetch on
+  // mount to finish: when reopening the page, the query first returns the
+  // cached source from the previous visit, which predates any change saved
+  // there, and initializing from it would show the old settings.
   useEffect(() => {
-    if (sourceData && !isInitialized) {
+    if (sourceData && !isInitialized && !isFetching) {
       const parsedSettings = sourceData.cronSchedule
         ? parseCronExpression(sourceData.cronSchedule)
         : {};
@@ -252,7 +255,7 @@ const SourceSettings: FC = () => {
 
       setIsInitialized(true);
     }
-  }, [sourceData, isInitialized]);
+  }, [sourceData, isInitialized, isFetching]);
 
   // Update scrape interval mutation
   const updateMutation = useMutation({
@@ -814,7 +817,7 @@ const SourceSettings: FC = () => {
     }
   };
 
-  if (isLoading) {
+  if (isLoading || (!isInitialized && isFetching)) {
     return <div>{t('global.loading')}</div>;
   }
   return (

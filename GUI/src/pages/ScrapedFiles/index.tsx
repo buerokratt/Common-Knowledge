@@ -1,7 +1,7 @@
 import { FC, useState, useMemo, useRef, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useSearchParams } from 'react-router-dom';
 import {
   MdRefresh,
   MdOutlineViewColumn,
@@ -24,6 +24,7 @@ import {
   Tooltip,
   MultiselectAction,
 } from 'components';
+import { getPaginationFromSearchParams } from 'components/DataTable';
 import {
   ColumnDef,
   PaginationState,
@@ -80,10 +81,10 @@ const ScrapedFiles: FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
 
   // Table state for server-side pagination and sorting
-  const [pagination, setPagination] = useState<PaginationState>({
-    pageIndex: 0,
-    pageSize: 10,
-  });
+  const [searchParams] = useSearchParams();
+  const [pagination, setPagination] = useState<PaginationState>(() =>
+    getPaginationFromSearchParams(searchParams)
+  );
 
   // Handle search input change
   const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -178,7 +179,20 @@ const ScrapedFiles: FC = () => {
     queryFn: () => getScrapedFiles(queryParams),
     enabled: !!sourceId,
     keepPreviousData: true,
-    refetchInterval: (data: any) => (sourceData?.status === 'running' || (sourceData?.status === 'in_review' && (data?.total === 0 || data == null))) ? 5000 : false,
+    // A manual file refresh never marks the source "running", so also keep
+    // polling while any listed file is still being scraped or cleaned.
+    refetchInterval: (data: any) => {
+      const hasFileInProgress = data?.data?.some(
+        (file: ScrapedFile) =>
+          file.status === 'scraping' || file.status === 'cleaning'
+      );
+      return sourceData?.status === 'running' ||
+        (sourceData?.status === 'in_review' &&
+          (data?.total === 0 || data == null)) ||
+        hasFileInProgress
+        ? 5000
+        : false;
+    },
   });
 
   // Clear row selection when data changes (including page/page-size changes)
