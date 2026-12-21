@@ -57,6 +57,7 @@ deleteFromSearchIndex:
   args:
     url: "[#CKB_SEARCH]/documents/bulk-delete"
     headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_SERVICE_KEY]"
       type: json
     body: ${searchDeletes.response.body}
   result: searchDeleteResult
@@ -66,6 +67,7 @@ deleteSourceFilesFromS3:
   args:
     url: "[#CKB_FILE_MANAGER]/delete-files-async"
     headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_SERVICE_KEY]"
       type: json
     body:
       files: ${transformedPaths.response.body.s3_files}

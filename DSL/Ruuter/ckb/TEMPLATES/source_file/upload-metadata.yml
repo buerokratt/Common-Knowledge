@@ -33,6 +33,7 @@ uploadMetadataToFileService:
   args:
     url: "[#CKB_FILE_MANAGER]/upload-file-content"
     headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_SERVICE_KEY]"
       Content-Type: application/json
       accept: application/json
     body:

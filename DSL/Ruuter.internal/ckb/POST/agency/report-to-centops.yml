@@ -50,6 +50,7 @@ createPresignedUrl:
   args:
     url: "[#CKB_FILE_MANAGER]/download-urls"
     headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_INTERNAL_SERVICE_KEY]"
       Content-Type: application/json
     body:
       paths: ${[zipped_data_url]}

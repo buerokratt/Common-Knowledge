@@ -70,6 +70,7 @@ moveFilesS3:
   args:
     url: "[#CKB_FILE_MANAGER]/move-files-async"
     headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_SERVICE_KEY]"
       type: json
     body:
       files: ${transformedPaths.response.body.files}

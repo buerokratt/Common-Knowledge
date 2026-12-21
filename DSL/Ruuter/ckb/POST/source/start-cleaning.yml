@@ -190,6 +190,8 @@ triggerAsyncSourceCleaning:
   call: http.post
   args:
     url: "[#CKB_CLEANING_SERVICE]/clean_source_async"
+    headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_SERVICE_KEY]"
     body:
       source_base_id: ${incoming.body.source_id}
       agency_base_id: ${agency_base_id}
