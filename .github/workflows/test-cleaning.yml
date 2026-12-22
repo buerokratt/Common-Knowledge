@@ -5,6 +5,7 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - "cleaning/**"
+      - "netguard/**"
       - "tests/**"
       - "pyproject.toml"
       - "uv.lock"
@@ -34,12 +35,13 @@ jobs:
 
       - name: Run unit tests
         env:
-          PYTHONPATH: "cleaning"
+          PYTHONPATH: "cleaning:."
         run: |
-          uv run pytest tests/test_tasks.py \
+          uv run pytest tests/test_tasks.py tests/test_netguard.py \
             -v \
             --tb=short \
             --cov=cleaning \
+            --cov=netguard \
             --cov-report=term-missing \
             --cov-report=xml:coverage.xml
 

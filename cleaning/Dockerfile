@@ -34,6 +34,8 @@ RUN uv pip install --python /opt/venv/bin/python /tmp/en_core_web_sm-3.8.0-py3-n
     && rm /tmp/en_core_web_sm-3.8.0-py3-none-any.whl
 
 COPY cleaning/ /app/
+# Shared outbound-request guard (also used by the scrapper).
+COPY netguard/ /app/netguard/
 
 EXPOSE 8123
 

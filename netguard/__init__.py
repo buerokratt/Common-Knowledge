@@ -1,0 +1,112 @@
+"""Refuse outbound requests to destinations that are not on the public internet.
+
+Services that fetch URLs taken from user input or from scraped pages (cleaning
+image downloads, the scrapper) must not reach internal services, the cluster
+network or cloud metadata endpoints. ``check_url`` resolves a URL's host and
+rejects it unless every address it resolves to is publicly routable.
+
+A check before the request is not enough on its own: the name can resolve
+differently when the connection is made (DNS rebinding). ``netguard.http``
+also checks the address each connection actually reached.
+
+Only ``allowed_hosts`` passed in by the caller are exempt. There is no global
+exception list.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import socket
+from collections.abc import Iterable
+from urllib.parse import urlsplit
+
+ALLOWED_SCHEMES = frozenset({"http", "https"})
+
+# IPv6 prefixes whose last 32 bits are an IPv4 address that a translator
+# (NAT64, SIIT) or a legacy stack would reach: 64:ff9b::a00:1 goes to 10.0.0.1.
+# For these the embedded IPv4 address is what counts. (IPv4-mapped ::ffff:0:0/96
+# is handled through ipv4_mapped.) Python reports some of them as global.
+# 6to4 addresses route through a relay to the IPv4 address in bits 16-48.
+# Python 3.12 already reports the whole range as non-global; older versions do
+# not, so it is blocked here explicitly and the result does not depend on the
+# interpreter. Public 6to4 is practically unused.
+_BLOCKED_IPV6_PREFIXES = (ipaddress.ip_network("2002::/16"),)
+
+_EMBEDDED_IPV4_PREFIXES = (
+    ipaddress.ip_network("64:ff9b::/96"),  # NAT64
+    ipaddress.ip_network("::ffff:0:0:0/96"),  # SIIT, IPv4-translated
+    ipaddress.ip_network("::/96"),  # IPv4-compatible (deprecated)
+)
+
+IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+
+
+class BlockedDestinationError(ValueError):
+    """The destination is not allowed.
+
+    A ValueError rather than an OSError on purpose: urllib3 retries OSErrors
+    raised while connecting, and a blocked address must fail at once.
+    """
+
+
+def is_public_ip(address: str | IPAddress) -> bool:
+    """True if *address* is a publicly routable unicast address."""
+    ip = ipaddress.ip_address(address) if isinstance(address, str) else address
+    if isinstance(ip, ipaddress.IPv6Address):
+        if any(ip in prefix for prefix in _BLOCKED_IPV6_PREFIXES):
+            return False
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif any(ip in prefix for prefix in _EMBEDDED_IPV4_PREFIXES):
+            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    # is_global excludes loopback, RFC 1918, link-local (incl. 169.254.169.254),
+    # shared address space (100.64/10), ULA, unspecified and reserved ranges.
+    # It does not exclude every multicast range, hence the second test.
+    return ip.is_global and not ip.is_multicast
+
+
+def normalize_host(host: str) -> str:
+    return host.strip().rstrip(".").lower()
+
+
+def host_of(url: str) -> str:
+    """Lower-cased host of *url*, or "" if it has none."""
+    return normalize_host(urlsplit(url).hostname or "")
+
+
+def resolve(host: str, port: int) -> list[str]:
+    """All addresses *host* resolves to (IPv4 and IPv6)."""
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    return list(dict.fromkeys(str(info[4][0]) for info in infos))
+
+
+def check_url(url: str, allowed_hosts: Iterable[str] = ()) -> None:
+    """Raise BlockedDestinationError unless *url* may be fetched.
+
+    The scheme must be http or https and the host must resolve, and only to
+    public addresses. A host in *allowed_hosts* skips the address check.
+    Resolution failures block: when in doubt, don't fetch.
+    """
+    parts = urlsplit(url)
+    if parts.scheme.lower() not in ALLOWED_SCHEMES:
+        raise BlockedDestinationError(f"scheme not allowed: {parts.scheme!r}")
+    host = normalize_host(parts.hostname or "")
+    if not host:
+        raise BlockedDestinationError("URL has no host")
+    if host in {normalize_host(h) for h in allowed_hosts}:
+        return
+    try:
+        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    except ValueError as e:
+        raise BlockedDestinationError(f"invalid port in {url!r}") from e
+    try:
+        addresses = resolve(host, port)
+    except (OSError, UnicodeError) as e:
+        raise BlockedDestinationError(f"cannot resolve {host!r}: {e}") from e
+    if not addresses:
+        raise BlockedDestinationError(f"{host!r} resolves to no address")
+    blocked = [a for a in addresses if not is_public_ip(a)]
+    if blocked:
+        raise BlockedDestinationError(
+            f"{host!r} resolves to non-public address {', '.join(blocked)}"
+        )
