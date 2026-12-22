@@ -1,12 +1,10 @@
 import base64
 import copy
 import datetime
-import ipaddress
 import json
 import logging
 import mimetypes
 import re
-import socket
 import textwrap
 import time
 from dataclasses import dataclass, field
@@ -28,6 +26,14 @@ from openai import AzureOpenAI, APIError, RateLimitError
 from unstructured.documents.elements import Title, ListItem, Table, CodeSnippet
 from unstructured.partition.auto import partition
 from unstructured.partition.html import partition_html
+
+from netguard import BlockedDestinationError
+from netguard.http import (
+    GuardedSession,
+    ResponseTooLargeError,
+    ResponseTooSlowError,
+    read_limited,
+)
 
 from api.config import settings, get_vault_secrets, VaultSecrets
 from api.models import EntityToClean, SourceCleaningTask
@@ -2007,35 +2013,53 @@ def clean_plain_text(entity: EntityToClean) -> str:
 # ---------------------------------------------------------------------------
 
 # Shared HTTP session for HTML image downloads.
-# A persistent session reuses the underlying TCP connection pool and ensures
-# a consistent User-Agent header without repeating it on every call.
-_HTML_IMAGE_SESSION = requests.Session()
+# <img src> values come from scraped pages, so the session only reaches public
+# addresses: the start URL, every redirect hop and the address each connection
+# actually reached are checked (see netguard.http).
+_HTML_IMAGE_SESSION = GuardedSession()
 _HTML_IMAGE_SESSION.headers.update(
     {
         "User-Agent": "Mozilla/5.0 (compatible; CKB-Cleaner/1.0)",
     }
 )
 
+# Images larger than this are skipped rather than read into memory.
+MAX_HTML_IMAGE_BYTES = 10 * 1024 * 1024
+# Total time allowed for reading one image body; the request timeout only
+# limits each single read.
+MAX_HTML_IMAGE_SECONDS = 30
 
-def _is_private_url(url: str) -> bool:
+# Content types that say nothing about the body. Object stores (S3, MinIO)
+# serve files uploaded without a type as octet-stream, so for these the
+# body's leading bytes decide whether it is an image.
+_UNTYPED_CONTENT_TYPES = frozenset(
+    {"", "application/octet-stream", "binary/octet-stream"}
+)
+
+
+def _sniff_image_type(data: bytes) -> str | None:
+    """Image MIME type from the file signature, or None if not a known image.
+
+    SVG is left out on purpose: it is XML text, and any XML or HTML response
+    could pass a loose text check.
     """
-    Return True if *url* resolves to a non-globally-routable address.
-
-    This is a basic SSRF guard: it prevents the worker from fetching resources
-    on the internal network (loopback, RFC-1918 private ranges, link-local,
-    etc.) when processing untrusted HTML <img src> attributes.
-
-    Returns True (i.e. "block it") on any resolution failure so the default
-    is to skip rather than to fetch when the host is ambiguous.
-    """
-    try:
-        host = urlparse(url).hostname
-        if not host:
-            return True
-        ip = ipaddress.ip_address(socket.gethostbyname(host))
-        return not ip.is_global
-    except Exception:
-        return True
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith(b"BM"):
+        return "image/bmp"
+    if data.startswith((b"II*\x00", b"MM\x00*")):
+        return "image/tiff"
+    if data.startswith(b"\x00\x00\x01\x00"):
+        return "image/x-icon"
+    if data[4:8] == b"ftyp" and data[8:12] in (b"avif", b"avis"):
+        return "image/avif"
+    return None
 
 
 def _images_dir(entity: EntityToClean) -> Path:
@@ -2093,23 +2117,40 @@ def extract_images_from_html(entity: EntityToClean) -> list[Path]:
         if not full_url.startswith("http"):
             continue
 
-        if _is_private_url(full_url):
-            logger.warning(
-                f"[images/html] skipping non-public URL (SSRF guard): {full_url}"
-            )
-            continue
-
         try:
-            r = _HTML_IMAGE_SESSION.get(full_url, timeout=15)
-            r.raise_for_status()
-            content_type = (
-                r.headers.get("Content-Type", "image/jpeg").split(";")[0].strip()
-            )
+            with _HTML_IMAGE_SESSION.get(full_url, timeout=15, stream=True) as r:
+                r.raise_for_status()
+                content_type = (
+                    r.headers.get("Content-Type", "").split(";")[0].strip().lower()
+                )
+                if (
+                    not content_type.startswith("image/")
+                    and content_type not in _UNTYPED_CONTENT_TYPES
+                ):
+                    logger.warning(
+                        f"[images/html] skipping {full_url}: not an image "
+                        f"(Content-Type {content_type!r})"
+                    )
+                    continue
+                body = read_limited(r, MAX_HTML_IMAGE_BYTES, MAX_HTML_IMAGE_SECONDS)
+            if not content_type.startswith("image/"):
+                sniffed = _sniff_image_type(body)
+                if sniffed is None:
+                    logger.warning(
+                        f"[images/html] skipping {full_url}: Content-Type "
+                        f"{content_type or 'missing'!r} and not a known image format"
+                    )
+                    continue
+                content_type = sniffed
             ext = mimetypes.guess_extension(content_type) or ".jpg"
             ext = ".jpg" if ext == ".jpe" else ext
             out_path = images_dir / f"image_{idx:03d}{ext}"
-            out_path.write_bytes(r.content)
+            out_path.write_bytes(body)
             saved.append(out_path)
+        except BlockedDestinationError as e:
+            logger.warning(f"[images/html] skipping non-public URL {full_url}: {e}")
+        except (ResponseTooLargeError, ResponseTooSlowError) as e:
+            logger.warning(f"[images/html] skipping {full_url}: {e}")
         except Exception as e:
             logger.warning(f"[images/html] download failed for {full_url}: {e}")
 
