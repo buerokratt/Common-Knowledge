@@ -22,16 +22,22 @@ from urllib.parse import urlsplit
 
 ALLOWED_SCHEMES = frozenset({"http", "https"})
 
+# Ranges that are not public but that is_global reports, or in some Python
+# versions reported, as global.
+_BLOCKED_NETWORKS = (
+    # 6to4 routes through a relay to the IPv4 address in bits 16-48. Public
+    # 6to4 is practically unused. The second one is the relays' own address.
+    ipaddress.ip_network("2002::/16"),
+    ipaddress.ip_network("192.88.99.0/24"),
+    ipaddress.ip_network("168.63.129.16/32"),  # Azure platform services
+    ipaddress.ip_network("fec0::/10"),  # site-local, the predecessor of ULA
+    ipaddress.ip_network("5f00::/16"),  # segment routing inside a network
+)
+
 # IPv6 prefixes whose last 32 bits are an IPv4 address that a translator
 # (NAT64, SIIT) or a legacy stack would reach: 64:ff9b::a00:1 goes to 10.0.0.1.
 # For these the embedded IPv4 address is what counts. (IPv4-mapped ::ffff:0:0/96
 # is handled through ipv4_mapped.) Python reports some of them as global.
-# 6to4 addresses route through a relay to the IPv4 address in bits 16-48.
-# Python 3.12 already reports the whole range as non-global; older versions do
-# not, so it is blocked here explicitly and the result does not depend on the
-# interpreter. Public 6to4 is practically unused.
-_BLOCKED_IPV6_PREFIXES = (ipaddress.ip_network("2002::/16"),)
-
 _EMBEDDED_IPV4_PREFIXES = (
     ipaddress.ip_network("64:ff9b::/96"),  # NAT64
     ipaddress.ip_network("::ffff:0:0:0/96"),  # SIIT, IPv4-translated
@@ -53,12 +59,12 @@ def is_public_ip(address: str | IPAddress) -> bool:
     """True if *address* is a publicly routable unicast address."""
     ip = ipaddress.ip_address(address) if isinstance(address, str) else address
     if isinstance(ip, ipaddress.IPv6Address):
-        if any(ip in prefix for prefix in _BLOCKED_IPV6_PREFIXES):
-            return False
         if ip.ipv4_mapped is not None:
             ip = ip.ipv4_mapped
         elif any(ip in prefix for prefix in _EMBEDDED_IPV4_PREFIXES):
             ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    if any(ip in network for network in _BLOCKED_NETWORKS):
+        return False
     # is_global excludes loopback, RFC 1918, link-local (incl. 169.254.169.254),
     # shared address space (100.64/10), ULA, unspecified and reserved ranges.
     # It does not exclude every multicast range, hence the second test.
