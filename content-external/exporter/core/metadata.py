@@ -23,17 +23,29 @@ key, which JSON parsers resolve differently and which the hash would hide.
 The citation (C2). source_url is what a retrieval answer cites, so a document
 with no usable one is skipped. The sidecar's value wins; source_file.url is
 the fallback and the cross-check. The resolved value goes in a top-level
-DocumentRecord.source_url and the sidecar itself is never rewritten.
+DocumentRecord.source_url and the sidecar itself is never rewritten, except
+an uploaded file's (below).
 
 A presigned or credential-carrying URL is "uncitable", and uncitable means
 unpublished. A signed URL in the sidecar therefore skips the document even
 when the row's url is clean: the sidecar is published verbatim under
 `source`, so falling back would cite a clean URL while still shipping the
 signed one. A signed URL in the row only matters when the row is the
-fallback, because the row's url is never published otherwise. The
-uploaded-file case is both: create_uploaded_source_files.sql inserts no url,
-and the scrapper then records the file-processing presigned download link in
-the sidecar and the row alike. That link expires and carries a signature.
+fallback, because the row's url is never published otherwise.
+
+Uploaded files are the exception (parse_sidecar(uploaded=True)). They have no
+public page: create_uploaded_source_files.sql inserts no url, and the
+scrapper then records the file-processing presigned download link in the
+sidecar and the row alike, as source_url and, for anything but an HTML file
+with a <title>, as page_title too. That link expires and carries a signature.
+Such a document is still published, with an empty source_url, and its
+sidecar is the one that is rewritten: every string that is or holds a signed
+URL is cleared (a key that does is dropped) and source_url is set to "",
+before the hash. The link therefore never leaves the service, and the hash
+covers only what is published. A re-scrape still moves the hash, because
+the scrapper also stamps a new created_at. The row's url is not consulted.
+A signature is looked for regardless of the URL's length or scheme, and a
+string that does not parse counts as signed (_looks_signed).
 
 Signed parameters are looked for in the query and the fragment, split on
 "&", ";" and "?" — parse_qsl splits on "&" only, while some servers also
@@ -65,7 +77,7 @@ import json
 import re
 from collections.abc import Mapping
 from enum import StrEnum
-from typing import Any, NamedTuple, NoReturn
+from typing import Any, NamedTuple, NoReturn, cast
 from urllib.parse import unquote_plus, urlsplit
 
 from exporter.core.schemas import (
@@ -98,6 +110,11 @@ class ResolvedSourceUrl(NamedTuple):
     url: str
     origin: str  # "sidecar" | "row"
     mismatch: bool  # both valid and different; the sidecar's was kept
+
+
+# ParsedSidecar.source_url_origin for an uploaded file, whose source_url is
+# "" by design rather than resolved from the sidecar or the row.
+NO_CITATION = "none"
 
 
 # Real sidecars are well under 1 KB. The cap stops a runaway one from being
@@ -134,6 +151,15 @@ _SIGNED_URL_PARAMS = frozenset(
 
 _PARAM_SEPARATORS = re.compile(r"[&;?]")
 
+# A URL inside free text, such as a title. Only used to find a signed URL in
+# an uploaded file's sidecar, so it errs towards matching too much: each
+# match is then judged by _looks_signed(). The scheme is bounded and must
+# start a word, so a long run of letters with no "://" costs linear time,
+# not one scan to its end from every position.
+_URL_IN_TEXT = re.compile(
+    r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s\"'<>]+"
+)
+
 # Any whitespace or control character left after strip(). A URL never
 # legitimately contains a raw one.
 _SPACE_OR_CONTROL = re.compile(r"[\s\x00-\x1f\x7f]")
@@ -162,7 +188,11 @@ _HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def parse_sidecar(
-    data: bytes | None, *, row_url: str | None, require_sidecar: bool
+    data: bytes | None,
+    *,
+    row_url: str | None,
+    require_sidecar: bool,
+    uploaded: bool = False,
 ) -> ParsedSidecar | SidecarRejection:
     """The sidecar's bytes, already fetched by the caller, become a
     ParsedSidecar or the reason the document must be skipped. Never raises.
@@ -170,6 +200,11 @@ def parse_sidecar(
     data is None means there is no sidecar. With require_sidecar off, the
     document goes ahead with an empty sidecar and must take its citation
     from row_url.
+
+    uploaded is DocumentRef.is_uploaded. Such a sidecar is cleared of signed
+    URLs and given source_url "" before it is hashed, and the citation is ""
+    with origin NO_CITATION; row_url is ignored. Every other rule (absence,
+    size, parsing) is the same.
     """
     if data is None:
         if require_sidecar:
@@ -180,6 +215,8 @@ def parse_sidecar(
         if isinstance(loaded, SidecarRejection):
             return loaded
         sidecar = loaded
+    if uploaded:
+        sidecar = _uploaded_sidecar(sidecar)
 
     try:
         digest = metadata_sha256(sidecar)
@@ -188,6 +225,14 @@ def parse_sidecar(
         # that cannot be encoded as UTF-8.
         return SidecarRejection.INVALID_JSON
 
+    if uploaded:
+        return ParsedSidecar(
+            sidecar=sidecar,
+            metadata_sha256=digest,
+            source_url="",
+            source_url_origin=NO_CITATION,
+            source_url_mismatch=False,
+        )
     resolved = resolve_source_url(sidecar.get("source_url"), row_url)
     if isinstance(resolved, SidecarRejection):
         return resolved
@@ -304,6 +349,74 @@ def _check_url(value: object) -> str | SidecarRejection:
     return url
 
 
+def _looks_signed(candidate: str) -> bool:
+    """Whether candidate carries a signature or a credential, judged on that
+    alone. Unlike _check_url(), length, scheme, host and whitespace do not
+    matter: a presigned link over _MAX_URL_LENGTH, or an s3:// one, is
+    still signed. Used only on an uploaded file's sidecar, where clearing
+    too much costs a title and clearing too little publishes a credential,
+    so a string urlsplit() cannot parse counts as signed."""
+    try:
+        parts = urlsplit(candidate.strip())
+        has_userinfo = parts.username is not None or parts.password is not None
+    except ValueError:
+        return True
+    return has_userinfo or bool(
+        _param_names(parts.query, parts.fragment) & _SIGNED_URL_PARAMS
+    )
+
+
+def _is_or_holds_signed_url(text: str) -> bool:
+    """Whether text is, or contains somewhere in it, a signed URL."""
+    return any(
+        _looks_signed(candidate) for candidate in (text, *_URL_IN_TEXT.findall(text))
+    )
+
+
+def _clear_signed_urls(value: object) -> object:
+    """value with every string that is or holds a signed URL replaced by "",
+    and every key that is or holds one dropped. Recursion is bounded: _load()
+    has already refused anything nested deeper than _MAX_SIDECAR_DEPTH."""
+    if isinstance(value, str):
+        return "" if _is_or_holds_signed_url(value) else value
+    if isinstance(value, dict):
+        return {
+            key: _clear_signed_urls(item)
+            for key, item in value.items()
+            if not (isinstance(key, str) and _is_or_holds_signed_url(key))
+        }
+    if isinstance(value, list):
+        return [_clear_signed_urls(item) for item in value]
+    return value
+
+
+def _uploaded_sidecar(sidecar: dict[str, object]) -> dict[str, object]:
+    """An uploaded file's sidecar as it is published: source_url "" and no
+    signed URL anywhere. The scrapper puts the presigned download link in
+    source_url and, for most files, in page_title as well."""
+    cleared = cast("dict[str, object]", _clear_signed_urls(sidecar))
+    cleared["source_url"] = ""
+    return cleared
+
+
+def _holds_signed_url(value: object) -> bool:
+    """Whether any string in value, key or value at any depth, is or holds a
+    signed URL. Iterative, as _deeper_than(), since it also runs on frozen
+    sidecars that did not come through _load()."""
+    stack: list[object] = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if _is_or_holds_signed_url(item):
+                return True
+        elif isinstance(item, Mapping):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return False
+
+
 def _param_names(*components: str) -> set[str]:
     """Lowercased, percent-decoded names of every name=value pair in the
     given URL components. A piece with no "=" is not a parameter: in a
@@ -370,7 +483,8 @@ def build_document_record(
     Raises ValueError only on a bug upstream: a ref that was never hashed,
     a ParsedSidecar that parse_sidecar() would not have produced (an
     unusable citation, a signed URL in the sidecar, a hash that does not
-    match it), an impossible chunk count or a malformed timestamp. Sidecar
+    match it, a non-empty citation for an uploaded file or an empty one for
+    any other), an impossible chunk count or a malformed timestamp. Sidecar
     problems never get this far; they were already returned by
     parse_sidecar(). The checks are repeated here because this is the last
     point before the record leaves the service.
@@ -386,12 +500,26 @@ def build_document_record(
             f"document {document_id}: raw_sha256 and content_sha256 must be "
             "computed before a record is built"
         )
-    checked_url = _check_url(parsed.source_url)
-    if isinstance(checked_url, SidecarRejection) or checked_url != parsed.source_url:
-        raise ValueError(f"document {document_id}: source_url is not citable")
-    sidecar_url = parsed.sidecar.get("source_url")
-    if _check_url(sidecar_url) is SidecarRejection.UNCITABLE_SOURCE_URL:
-        raise ValueError(f"document {document_id}: the sidecar holds a signed URL")
+    if ref.is_uploaded:
+        # No citation by design, and nothing signed anywhere in the sidecar:
+        # what parse_sidecar(uploaded=True) produces, checked once more.
+        if parsed.source_url != "" or parsed.source_url_origin != NO_CITATION:
+            raise ValueError(
+                f"document {document_id}: an uploaded file is published with "
+                "an empty source_url"
+            )
+        if parsed.sidecar.get("source_url") != "" or _holds_signed_url(parsed.sidecar):
+            raise ValueError(f"document {document_id}: the sidecar holds a signed URL")
+    else:
+        checked_url = _check_url(parsed.source_url)
+        if (
+            isinstance(checked_url, SidecarRejection)
+            or checked_url != parsed.source_url
+        ):
+            raise ValueError(f"document {document_id}: source_url is not citable")
+        sidecar_url = parsed.sidecar.get("source_url")
+        if _check_url(sidecar_url) is SidecarRejection.UNCITABLE_SOURCE_URL:
+            raise ValueError(f"document {document_id}: the sidecar holds a signed URL")
     if metadata_sha256(parsed.sidecar) != parsed.metadata_sha256:
         raise ValueError(
             f"document {document_id}: metadata_sha256 does not match the sidecar"

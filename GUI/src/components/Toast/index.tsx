@@ -1,11 +1,11 @@
 import { FC, useState } from 'react';
 import * as RadixToast from '@radix-ui/react-toast';
 import {
+  MdCheck,
+  MdFlag,
+  MdInfo,
   MdOutlineClose,
-  MdOutlineInfo,
-  MdCheckCircleOutline,
-  MdOutlineWarningAmber,
-  MdErrorOutline,
+  MdWarning,
 } from 'react-icons/md';
 import clsx from 'clsx';
 
@@ -20,11 +20,13 @@ type ToastProps = {
   close: () => void;
 };
 
+// Same markup and icons as the shared @buerokratt-ria/header toast, so CKB
+// toasts look like the other modules' toasts.
 const toastIcons = {
-  info: <MdOutlineInfo />,
-  success: <MdCheckCircleOutline />,
-  warning: <MdOutlineWarningAmber />,
-  error: <MdErrorOutline />,
+  info: <MdInfo />,
+  success: <MdCheck />,
+  warning: <MdFlag />,
+  error: <MdWarning />,
 };
 
 const Toast: FC<ToastProps> = ({ toast, close }) => {
@@ -40,15 +42,20 @@ const Toast: FC<ToastProps> = ({ toast, close }) => {
       onOpenChange={setOpen}
       duration={toast.duration ?? POPUP_DURATION}
     >
-      <RadixToast.Title className="toast__title h5">
-        <Icon icon={toastIcons[toast.type]} />
-        {toast.title}
-      </RadixToast.Title>
-      <RadixToast.Description className="toast__content">
-        {toast.message}
-      </RadixToast.Description>
+      <Icon icon={toastIcons[toast.type]} />
+      <div className="toast__body">
+        <RadixToast.Title className="toast__title h6">
+          {toast.title}
+          {toast.message ? ':' : ''}
+        </RadixToast.Title>
+        {toast.message && (
+          <RadixToast.Description className="toast__content">
+            {toast.message}
+          </RadixToast.Description>
+        )}
+      </div>
       <RadixToast.Close onClick={close} className="toast__close">
-        <Icon icon={<MdOutlineClose />} size="medium" />
+        <Icon icon={<MdOutlineClose />} size="small" />
       </RadixToast.Close>
     </RadixToast.Root>
   );

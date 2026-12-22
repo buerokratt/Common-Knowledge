@@ -485,7 +485,7 @@ uv run pyright cleaning # check just one service
 
 #### Tests — Pytest
 
-Pinned to `pytest==8.3.5` (with `pytest-cov`, `pytest-timeout`). Config in `pytest.ini`:
+Pinned to `pytest==9.0.3` (with `pytest-cov`, `pytest-timeout`). Config in `pytest.ini`:
 
 - `testpaths = tests` — all test files live under `tests/` at the repo root.
 - `pythonpath = cleaning` — so `from worker.tasks import …` in `tests/test_tasks.py` resolves (`worker/` lives at `cleaning/worker/`). This replaces the older `PYTHONPATH=cleaning` env-var workaround.
