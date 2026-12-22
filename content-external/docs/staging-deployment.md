@@ -537,10 +537,9 @@ says so. This needs blocker 1 merged.
    also needs `AZURE_SEARCH_ENDPOINT`, which the repo ships empty
    ([2.5](#25-optional--the-azure-ai-search-indexer-secret)). All seven are in
    [Endpoints in constants.ini](#endpoints-in-constantsini).
-4. **Apply the migrations** from the same checkout. `migrate.sh` runs the
-   unpinned `liquibase/liquibase` image, which is now 5.x and ships without
-   the PostgreSQL driver: change that image to `liquibase/liquibase:4.33`
-   first, then run `./migrate.sh` (Git Bash or WSL on Windows).
+4. **Apply the migrations** from the same checkout. Set `CKB_DB_PASSWORD` in
+   the root `.env` first, then run `./migrate.sh` (Git Bash or WSL on
+   Windows).
 5. **Start or rebuild.** Content-external is built from the checkout, so no
    registry image is needed:
 
@@ -611,6 +610,49 @@ also refuses the search trigger without `azure_blob` or without an `https://`
      --set contentExternal.sourceBucket.region=<region> \
      --set contentExternal.sourceBucket.secret.name=ckb-source-readonly
    ```
+
+   - The chart has no default passwords, and `helm template`/`upgrade`
+     fails until each is given. Give the values from the deploy job's
+     secret store (never a values file in git) with `--set-string`, not
+     `--set`, which reads a digits-only value as a number (`0123` becomes
+     `123`). Or set `create=false` and name Secrets that already exist in
+     the namespace:
+
+     | Value | Or an existing Secret |
+     |---|---|
+     | `database.secret.keys.POSTGRES_PASSWORD` | `database.secret.create=false`, `database.secret.existingSecret=<name>` (key `password`) |
+     | `timPostgresql.secret.keys.POSTGRES_PASSWORD` | `timPostgresql.secret.create=false`, `timPostgresql.secret.name=<name>` (key `POSTGRES_PASSWORD`) |
+     | `tim.config.jwt_keystore_password` (6+ characters), `tim.config.oauth2_client_secret` | `tim.secret.create=false`, `tim.secret.name=<name>` (keys `jwt_integration_key_store_password`, `oauth2_client_secret`) |
+     | `rabbitmq.auth.password` (letters and digits only; user `rabbitmq.auth.username`, default `ckb`) | `rabbitmq.auth.create=false`, `rabbitmq.auth.existingSecret=<name>` (keys `username`, `password`) |
+     | Optional: `ruuterInternal.centops.apiKey`, `ruuterInternal.centops.apiSecret` (with `centops.url`, `centops.clientId`) | `ruuterInternal.centops.existingSecret=<name>` (keys `api_key`, `api_secret`) |
+
+     A value with a backslash must come from a values file or an existing
+     Secret: `--set-string` drops backslashes.
+
+     ruuter-internal reads the CentOps key and secret only at start, and a
+     changed key does not restart it: after changing either, run
+     `kubectl -n <namespace> rollout restart deploy/ruuter-internal`.
+
+   - Postgres keeps the password it was first created with. On a release
+     whose databases already exist, give their current passwords first,
+     then change them with `ALTER USER ... PASSWORD` in the database and
+     in the Secret together.
+   - TIM's Postgres was created with `trust` auth, which is written into
+     `pg_hba.conf` on its volume. Removing it from the chart does not
+     change existing data: it still accepts any password. Once, on an
+     existing release:
+
+     ```bash
+     POD=$(kubectl -n <namespace> get pod -l app=tim-postgresql -o name)
+     kubectl -n <namespace> exec $POD -- sh -c '
+       sed -i "s/^\(host.*\)trust$/\1scram-sha-256/" "$PGDATA/pg_hba.conf"
+       psql -U tim -d tim -c "SET password_encryption = '"'"'scram-sha-256'"'"'" \
+         -c "ALTER USER tim PASSWORD '"'"'<the TIM_DB password>'"'"'"
+       psql -U tim -d tim -c "SELECT pg_reload_conf()"'
+     ```
+
+     Leave `local ... trust` lines as they are: they only allow logins
+     from inside the container.
 
    - Never `--set` an item of `contentExternal.env`: Helm replaces the whole
      list, silently dropping `CONTENT_SINK` and `CHUNK_PROFILE`. Use
@@ -828,8 +870,8 @@ environment: prefix each command with `docker compose exec content-external`
    `skipped_reasons`, `dead_lettered_count`, `publish_failed_count` and
    `duration_seconds`. Resolve failures before going on. A large skipped count
    on a fresh CKB is expected: documents still scraping, cleaning or
-   `in_review` are held back, and uploaded files are always skipped as
-   `uploaded_file_uncitable`.
+   `in_review` are held back. Uploaded files are published, with an empty
+   `source_url`.
 5. **Spot-check** a few document ids from the report against the container:
    each has as many chunks as the manifest records, and every chunk blob
    carries the document's `source_url`, `source` and `chunk_count`.
@@ -992,7 +1034,8 @@ export adds a `content-external error` line with the sanitised cause.
 | `export_schedule.last_tick_result: no_agency` | CKB has no agency yet: not a failure, so the next tick is a full interval later | Create the agency in the backoffice ([Step 6](#step-6--first-run-bootstrap)); the next tick exports |
 | Every tick `busy` | A run, drain or reconcile holds the lock past the next tick | Read `duration_seconds`; lengthen the interval |
 | `document deletes unresolved; journalled for the drain`, and deleted documents still in the container | Azure refused the batch delete. The run still commits; the deletes wait in the journal | Check the credential can delete, and that Blob Batch requests reach the account. The drain retries every hour; `reconcile` shows the leftovers as `unrecorded_documents` |
-| Fewer documents in Azure than in the GUI | Only `finished` rows publish; uploaded files are never published | Compare `skipped_reasons` in the report, not totals |
+| Fewer documents in Azure than in the GUI | Only `finished` rows publish | Compare `skipped_reasons` in the report, not totals |
+| Uploaded files missing right after an upgrade from a build that skipped them | A quiet agency stops at Gate 1 until CKB changes | Run `python -m exporter.run_sync --agency-id <id> --force` once |
 | A document stuck after an edit | Dead-lettered: its sidecar or content is invalid | [RUNBOOK.md — Dead-lettered documents](../RUNBOOK.md#dead-lettered-documents) |
 | `legacy_layout_waiting` above 0 for more than a day (run line, `/health` `last_run.legacy_layout_waiting_count`) | After an [upgrade](#upgrading-from-an-earlier-build): a document still in the earlier layout cannot republish, usually a row in `in_review` or a dead-lettered document. Its `metadata.json` stays indexed until it publishes. Quiet ticks are not affected | Find its id in the `waiting:` WARNING of the migrating run and check it in CKB ([RUNBOOK](../RUNBOOK.md#migrating-an-object-store-destination-to-self-describing-chunks)) |
 

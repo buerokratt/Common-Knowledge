@@ -16,6 +16,10 @@
 > the swap). None of them is a wire term. They gate the deployment's
 > configuration and the cutover, not this contract.
 >
+> **Asked after the agreement:** q16, whether an empty `source_url` (an
+> uploaded document) is accepted. It is a wire term and is **open**; confirm
+> it before publishing uploaded documents to the llm-module.
+>
 > **If written sign-off differs on any answer**, change that answer here and
 > the matching field of `AGREED_TERMS` together. A field with no confirmed
 > answer goes back to its `PROPOSED_TERMS` value. `PROPOSED_TERMS` is what the
@@ -130,7 +134,7 @@ One request carries **one document**: its record and some or all of its chunks.
 | `document_id` | CKB's `source_file.base_id`. Stable for the life of the document |
 | `source_base_id` | The CKB source the document belongs to |
 | `content_origin` | Always `cleaned` (the cleaned version of the source file). Manual editing was removed from CKB (#472), so `edited` is no longer sent |
-| `source_url` | The citation a retrieval answer should link to |
+| `source_url` | The citation a retrieval answer should link to. **May be `""`**: a document uploaded to CKB by hand has no public page, so it is sent with an empty `source_url` (and `source.source_url` is `""` too). Proposed: accept it, store it as is, and do not render a link for it. Not yet agreed: [§13](#13-questions-for-the-llm-module-owner-and-their-recorded-answers) question 16 |
 | `raw_sha256`, `content_sha256`, `metadata_sha256` | Hashes the exporter's diff uses. Informational for the llm-module — **never use them as point ids** |
 | `chunk_count` | How many chunks the document has in total, across all parts |
 | `synced_at` | When this exporter run started. Stored on every point; it is what a later stale-content sweep will filter on |
@@ -605,8 +609,10 @@ when its question is answered.
 The answers below were **recorded 2026-10-28 on the assumption that the
 owner accepts this document as proposed**, so each wire question's answer is
 the proposal's own. Written sign-off is still owed. If it differs on any row,
-change that row and its field together. The three rows marked **open** ask
-for facts, not consent, so no assumption can answer them.
+change that row and its field together. Questions 1, 7 and 8 are marked
+**open** because they ask for facts, not consent, so no assumption can answer
+them. Question 16 is open because it was asked after the agreement was
+recorded.
 
 **Two numberings.** The exporter's code, its startup messages and the task
 breakdown cite the breakdown's *Open items*. The last column gives that number
@@ -630,6 +636,7 @@ question 4.
 | 13 | Can you expose the read-back probe (§11), and does it list ordinals? | `supports_read_back`, `read_back_lists_ordinals` — reconcile "clean_partial" vs "unverifiable", and the first-run check | Yes, with ordinals → both `True` | 10 |
 | 14 | How many ids may one delete request name? | `DELETE_BATCH_IDS` | 500 (the proposal's number) | 5 |
 | 15 | Will you route every request by the `{collection}` path segment (§1), and is a new collection created on first write or by you beforehand? | `LLM_MODULE_COLLECTION`; whether the bootstrap needs a create step | Yes; created on first write | 6 |
+| 16 | Will you accept `source_url: ""` for a document uploaded to CKB by hand (§2), store it as is, and not render a citation link for it? | Whether uploaded documents reach you. A receiver that requires a non-empty value refuses each one permanently on every run, and the agency's watermark is held back, so its quiet runs no longer stop at Gate 1 | **Open** — asked 2026-12-22, after the agreement. Not covered by the 2026-10-28 assumption. Confirm before deploying a build that publishes uploaded files to this destination | — |
 
 `AGREED_TERMS.status` is `agreed`, so `CONTENT_SINK=llm_module` is selectable
 without the development flag. The original rule was "once questions 1, 2,

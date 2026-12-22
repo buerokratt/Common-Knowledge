@@ -292,7 +292,9 @@ class IngestRequest(_Request):
     document_id: NonEmpty
     source_base_id: NonEmpty
     content_origin: Literal["cleaned"]
-    source_url: NonEmpty
+    # "" for an uploaded document, which has no public page to cite. Whether
+    # the far side accepts "" is the contract document's question 16, open.
+    source_url: str
     raw_sha256: NonEmpty
     content_sha256: NonEmpty
     metadata_sha256: NonEmpty

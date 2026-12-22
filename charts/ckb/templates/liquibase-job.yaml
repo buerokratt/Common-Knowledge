@@ -2,7 +2,9 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ .Release.Name }}-liquibase
+  # A Job's pod template cannot change, so each revision gets its own Job;
+  # Helm deletes the previous one on upgrade.
+  name: {{ .Release.Name }}-liquibase-{{ .Release.Revision }}
   labels:
     app: liquibase
 spec:
@@ -37,10 +39,12 @@ spec:
             - name: {{ .name }}
               value: "{{ .value }}"
             {{- end }}
-            - name: POSTGRES_PASSWORD
+            # Liquibase reads its password from this variable, so it is not
+            # on the command line.
+            - name: LIQUIBASE_COMMAND_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Release.Name }}-db-secret
+                  name: {{ include "ckb.database.secretName" . }}
                   key: password
           volumeMounts:
             - name: liquibase-repo
@@ -51,9 +55,8 @@ spec:
               ls -R /liquibase-files
               cd /liquibase-files
               liquibase \
-                --url=jdbc:postgresql://{{ .Release.Name }}-database:5432/ckb_db \
+                --url='jdbc:postgresql://{{ .Release.Name }}-database:5432/ckb_db{{ include "ckb.jdbcSslParam" .Values.database.sslMode }}' \
                 --changeLogFile=/changelog.yaml \
                 --username=byk \
-                --password=$(POSTGRES_PASSWORD) \
                 update
 {{- end }}

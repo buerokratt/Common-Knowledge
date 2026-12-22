@@ -106,6 +106,11 @@ class DocumentRef:
     # goes through DiffResult.demote_to_skipped() instead.
     skip_reason: str | None = None
 
+    # source_file.type is uploaded_file. Such a document has no public page
+    # to cite: it is published with an empty source_url and a sidecar that
+    # metadata.parse_sidecar() has cleared of its presigned download link.
+    is_uploaded: bool = False
+
 
 @dataclass(frozen=True)
 class AgencyWatermark:
@@ -155,7 +160,8 @@ class DocumentRecord:
     content_origin: str  # "cleaned"
     # The resolved citation: the sidecar's source_url, or source_file.url
     # when the sidecar's is missing or invalid. Top-level rather than written
-    # back into `source`, which stays verbatim.
+    # back into `source`, which stays verbatim. "" for an uploaded file,
+    # which has no citable page.
     source_url: str
     # The sidecar, verbatim, nested so upstream keys cannot collide with ours.
     # Out of the repr (F13): it holds the title and other document text.
@@ -178,10 +184,12 @@ class ParsedSidecar:
 
     # The parsed JSON object, verbatim. {} when no sidecar exists and
     # REQUIRE_METADATA_SIDECAR is off. Out of the repr, as DocumentRecord.source.
+    # An uploaded file's is the one exception: its presigned link is cleared
+    # before hashing (metadata.parse_sidecar).
     sidecar: Mapping[str, Any] = field(repr=False)
     metadata_sha256: str
-    source_url: str  # the resolved citation
-    source_url_origin: str  # "sidecar" | "row"
+    source_url: str  # the resolved citation; "" for an uploaded file
+    source_url_origin: str  # "sidecar" | "row" | "none" (an uploaded file)
     # Both URLs valid and different; the sidecar's was kept. Counted, never
     # logged per document.
     source_url_mismatch: bool
