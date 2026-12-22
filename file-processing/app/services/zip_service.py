@@ -10,6 +10,13 @@ import hashlib
 from typing import Callable, List, Dict, Optional, Tuple
 from datetime import datetime
 from app.core.config import settings
+from app.core.constants import (
+    HASH_CHUNK_BYTES,
+    SPOOL_MAX_BYTES,
+    ZIP_DIR_ATTRS,
+    ZIP_EPOCH,
+    ZIP_FILE_ATTRS,
+)
 from app.schemas import (
     CallbackRequest,
     FolderZipItem,
@@ -23,14 +30,6 @@ from app.services.blob_storage import storage_provider, BlobStorageError
 from app.services.safe_paths import UnsafePathError, validate_key
 
 logger = logging.getLogger(__name__)
-
-HASH_CHUNK_BYTES = 1024 * 1024
-# One object at a time is held while it is added; larger ones spill to disk.
-SPOOL_MAX_BYTES = 8 * 1024 * 1024
-ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
-# Unix mode bits in the high word, as make_archive wrote them.
-ZIP_FILE_ATTRS = 0o100644 << 16
-ZIP_DIR_ATTRS = (0o040755 << 16) | 0x10
 
 # In-memory task store for zip tasks
 _zip_tasks: Dict[str, dict] = {}

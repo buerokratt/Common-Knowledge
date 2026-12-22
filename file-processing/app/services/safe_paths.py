@@ -12,10 +12,12 @@ This module imports neither boto3 nor the settings, so it can be tested alone.
 from collections.abc import Sequence
 from pathlib import Path
 
-S3_URI_SCHEME = "s3://"
-_FORBIDDEN_SEGMENTS = frozenset({"", ".", ".."})
-_DEL = 0x7F
-_FIRST_PRINTABLE = 0x20
+from app.core.constants import (
+    ASCII_DEL,
+    ASCII_FIRST_PRINTABLE,
+    FORBIDDEN_PATH_SEGMENTS,
+    S3_URI_SCHEME,
+)
 
 
 class UnsafePathError(ValueError):
@@ -32,7 +34,9 @@ def strip_s3_uri(path: str) -> str:
 
 
 def _reject_control_characters(value: str) -> None:
-    if any(ord(char) < _FIRST_PRINTABLE or ord(char) == _DEL for char in value):
+    if any(
+        ord(char) < ASCII_FIRST_PRINTABLE or ord(char) == ASCII_DEL for char in value
+    ):
         raise UnsafePathError(f"Path contains a control character: {value!r}")
 
 
@@ -50,7 +54,7 @@ def _check_segments(value: str) -> None:
     segments = value.split("/")
     if len(segments) > 1 and segments[-1] == "":
         segments = segments[:-1]
-    if any(segment in _FORBIDDEN_SEGMENTS for segment in segments):
+    if any(segment in FORBIDDEN_PATH_SEGMENTS for segment in segments):
         raise UnsafePathError(
             f"Path has an empty, '.' or '..' segment, or starts with '/': {value!r}"
         )

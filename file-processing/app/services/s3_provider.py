@@ -10,6 +10,7 @@ from botocore.config import Config
 from botocore.exceptions import ClientError, NoCredentialsError
 
 from app.core.config import settings
+from app.core.constants import S3_URI_SCHEME
 from app.services.blob_storage import BlobStorageProvider, BlobStorageError
 from app.services.safe_paths import UnsafePathError, safe_join, validate_key
 
@@ -70,7 +71,7 @@ class S3Provider(BlobStorageProvider):
                 Body=file_content,
                 ContentType=content_type,
             )
-            return f"s3://{self.bucket_name}/{key}"
+            return f"{S3_URI_SCHEME}{self.bucket_name}/{key}"
         except NoCredentialsError:
             raise BlobStorageError("AWS credentials not found") from None
         except ClientError as e:
@@ -85,7 +86,7 @@ class S3Provider(BlobStorageProvider):
 
             key = validate_key(destination_path)
             self.s3_client.upload_file(source_file_path, self.bucket_name, key)
-            return f"s3://{self.bucket_name}/{key}"
+            return f"{S3_URI_SCHEME}{self.bucket_name}/{key}"
         except NoCredentialsError:
             raise BlobStorageError("AWS credentials not found") from None
         except ClientError as e:
