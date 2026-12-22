@@ -12,11 +12,11 @@ A deleted source deletes its files. CKB marks only the source row
 (source/delete_source.sql) and never its files, so a file whose source's
 latest version is deleted is enumerated as deleted.
 
-Uploaded files are skipped at enumeration, never read. Their sidecar and row
-URL are presigned links, so they would only ever be skipped as uncitable
-(core/metadata.py). Skipping them unread costs no S3 read on any run, and
-because the verdict comes from the row rather than from configuration, it
-does not withhold the corpus watermark the way a read-time skip does.
+Uploaded files are read and published like any other document, flagged
+DocumentRef.is_uploaded from source_file.type. Their sidecar and row URL are
+presigned download links, so they have no citation: core/metadata.py
+publishes them with an empty source_url and clears the signed link from the
+sidecar before hashing it.
 
 A read fetches the sidecar before the content, so a rejected sidecar costs one
 small GET instead of a full content download on every run.
@@ -63,9 +63,6 @@ logger = logging.getLogger(__name__)
 NIL_UUID = "00000000-0000-0000-0000-000000000000"
 
 UPLOADED_FILE_TYPE = "uploaded_file"
-# The skip reason for an uploaded file. Distinct from the read-time
-# uncitable_source_url: this one is decided from the row, with nothing read.
-UPLOADED_FILE_UNCITABLE = "uploaded_file_uncitable"
 
 _DOCUMENT_COLUMNS = {
     "baseId": (str,),
@@ -203,11 +200,7 @@ class CkbDocumentSource(DocumentSource):
                         metadata_key=row["cleanedMetadataUrl"],
                         content_origin=origin,
                         file_size=row["fileSize"],
-                        skip_reason=(
-                            UPLOADED_FILE_UNCITABLE
-                            if row["type"] == UPLOADED_FILE_TYPE
-                            else None
-                        ),
+                        is_uploaded=row["type"] == UPLOADED_FILE_TYPE,
                     )
                 )
             if len(rows) < page_size:
@@ -237,6 +230,7 @@ class CkbDocumentSource(DocumentSource):
             metadata,
             row_url=ref.url,
             require_sidecar=self._settings.require_metadata_sidecar,
+            uploaded=ref.is_uploaded,
         )
         if isinstance(sidecar, SidecarRejection):
             return _skipped(ref, sidecar.value)

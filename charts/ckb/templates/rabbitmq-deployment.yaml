@@ -24,6 +24,18 @@ spec:
             - name: {{ .name }}
               value: {{ .value | quote }}
             {{- end }}
+            - name: RABBITMQ_DEFAULT_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ckb.rabbitmq.secretName" . }}
+                  key: username
+            - name: RABBITMQ_DEFAULT_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ckb.rabbitmq.secretName" . }}
+                  key: password
+            - name: RABBITMQ_DEFAULT_VHOST
+              value: {{ .Values.rabbitmq.auth.vhost | quote }}
           ports:
             - containerPort: {{ .Values.rabbitmq.service.amqpPort }}
             - containerPort: {{ .Values.rabbitmq.service.uiPort }}

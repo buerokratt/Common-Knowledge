@@ -19,6 +19,8 @@ spec:
         # sees a ConfigMap update: a changed file (e.g. chatbotWidgetDomainId)
         # must restart the pod, and nothing else would.
         checksum/constants: {{ include "ckb.ruuterInternal.constantsIni" . | sha256sum }}
+        {{- $centops := .Values.ruuterInternal.centops }}
+        checksum/centops: {{ toJson (pick $centops "url" "clientId" "existingSecret") | sha256sum }}
     spec:
       initContainers:
         - name: git-clone
@@ -32,6 +34,49 @@ spec:
             - |
                 git clone --single-branch --depth 1 --branch dev https://github.com/buerokratt/Common-Knowledge.git /tmp/ckb &&
                 cp -r /tmp/ckb/DSL/Ruuter.internal/ckb /DSL/  
+        # constants.ini from the ConfigMap plus the CentOps values. Java
+        # Properties keeps the last value of a key, so the appended lines
+        # override the file's empty ones; a backslash must be doubled.
+        - name: constants
+          image: {{ .Values.ruuterInternal.constantsInitImage }}
+          {{- $centopsSecret := include "ckb.centops.secretName" . }}
+          {{- with .Values.ruuterInternal.centops }}
+          env:
+            - name: CENTOPS_URL
+              value: {{ .url | default "" | toString | quote }}
+            - name: CENTOPS_CLIENT_ID
+              value: {{ .clientId | default "" | toString | quote }}
+            {{- if $centopsSecret }}
+            - name: CENTOPS_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $centopsSecret }}
+                  key: api_key
+            - name: CENTOPS_API_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $centopsSecret }}
+                  key: api_secret
+            {{- end }}
+          {{- end }}
+          command:
+            - sh
+            - -c
+            - |
+                set -e
+                cp /config/constants.ini /merged/constants.ini
+                for NAME in CENTOPS_URL CENTOPS_CLIENT_ID CENTOPS_API_KEY CENTOPS_API_SECRET; do
+                  VALUE=$(printenv "$NAME" || true)
+                  if [ -n "$VALUE" ]; then
+                    printf '\n%s=%s' "$NAME" "$(printf '%s' "$VALUE" | sed 's/\\/\\\\/g')" >> /merged/constants.ini
+                  fi
+                done
+                echo >> /merged/constants.ini
+          volumeMounts:
+            - name: constants-config
+              mountPath: /config
+            - name: constants
+              mountPath: /merged
       containers:
         - name: {{ .Values.ruuterInternal.nameOverride | default "ruuter-internal" }}
           image: "{{ .Values.ruuterInternal.image.repository }}:{{ .Values.ruuterInternal.image.tag }}"
@@ -58,7 +103,8 @@ spec:
             # Ruuter reads /app/constants.ini, as compose mounts it. At
             # /app/config/ every [#CKB_RESQL]-style placeholder stayed
             # unresolved and each Resql call failed ("Failed to resolve '%5B'").
-            - name: constants-config
+            # The file is the init container's merged copy.
+            - name: constants
               mountPath: /app/constants.ini
               subPath: constants.ini
             - name: dsl
@@ -69,4 +115,8 @@ spec:
         - name: constants-config
           configMap:
             name: {{ .Values.ruuterInternal.nameOverride | default "ruuter-internal" }}-config
+        # In memory, so the CentOps secret is not written to the node's disk.
+        - name: constants
+          emptyDir:
+            medium: Memory
 {{- end }}

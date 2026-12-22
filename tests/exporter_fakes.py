@@ -570,6 +570,7 @@ class FakeDocumentSource(DocumentSource):
             None if data is None else data.encode("utf-8"),
             row_url=ref.url,
             require_sidecar=True,
+            uploaded=ref.is_uploaded,
         )
         if isinstance(parsed, SidecarRejection):
             return ReadDocument(replace(ref, skip_reason=parsed.value), None, None)

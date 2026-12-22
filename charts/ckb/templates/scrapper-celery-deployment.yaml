@@ -20,6 +20,7 @@ spec:
           image: "{{ .Values.scrapperCelery.image.repository }}:{{ .Values.scrapperCelery.image.tag }}"
           imagePullPolicy: {{ .Values.scrapperCelery.image.pullPolicy }}
           env:
+            {{- include "ckb.scrapper.brokerEnv" (dict "root" $ "component" "scrapperCelery") | nindent 12 }}
             {{- range .Values.scrapperCelery.env }}
             - name: {{ .name }}
               value: {{ .value | quote }}

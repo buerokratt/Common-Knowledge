@@ -27,7 +27,7 @@ spec:
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Release.Name }}-db-secret
+                  name: {{ include "ckb.database.secretName" . }}
                   key: password
           ports:
             - containerPort: {{ .Values.database.service.port }}
