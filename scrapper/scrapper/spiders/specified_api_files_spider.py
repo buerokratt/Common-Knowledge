@@ -16,6 +16,7 @@ class SpecifiedApiFilesSpider(SpecifiedPagesSpider):
     name = "specified_api_files_spider"
 
     custom_settings: ClassVar[dict] = {
+        # Only calls the fixed eesti.ee API, no pages are discovered.
         "ROBOTSTXT_OBEY": False,
         "DOWNLOAD_DELAY": 0,
     }

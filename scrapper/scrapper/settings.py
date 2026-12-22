@@ -41,6 +41,8 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/109.0.0.0 Safari/537.36"
 )
 
+# Applies to spiders that follow links to find pages. Spiders that fetch pages
+# already chosen or stored turn it off, each with its reason.
 ROBOTSTXT_OBEY = True
 
 CONCURRENT_REQUESTS = 1
@@ -75,6 +77,15 @@ CKB_EESTI_BASE_URL = _constants.ckb_eesti_base_url
 # that may be non-public; see scrapper/outbound.py.
 S3_ENDPOINT_URL = os.environ.get("S3_ENDPOINT_URL", "")
 DOWNLOAD_DELAY = 0.2
+
+# Off by default: a site with an invalid certificate is not fetched. Turning it
+# on accepts any certificate, in the browser and in plain downloads.
+SCRAPPER_IGNORE_HTTPS_ERRORS = (
+    os.environ.get("SCRAPPER_IGNORE_HTTPS_ERRORS", "").strip().lower() == "true"
+)
+# For requests that do not use the browser, which are uploaded files.
+# SitemapCollectSpider turns it off for robots.txt.
+DOWNLOAD_VERIFY_CERTIFICATES = not SCRAPPER_IGNORE_HTTPS_ERRORS
 
 DOWNLOAD_HANDLERS = {
     "http": "scrapper.download_handler.DownloadHandler",

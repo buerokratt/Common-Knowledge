@@ -169,6 +169,17 @@ class Site(Handler):
                 self.reply(gzip.compress(b"<p>unpacked</p>"), Content_Encoding="gzip")
             case "/slow-once" if site_hits.count("/slow-once") == 1:
                 time.sleep(5)
+            case "/needs-script":
+                host = f"https://site.test:{TLS_PORT}"
+                self.reply(
+                    f"""<p>shell</p><img src="{host}/img">
+                    <script src="{host}/script.js"></script>
+                    <iframe src="{host}/frame"></iframe>"""
+                )
+            case "/script.js":
+                self.reply("document.body.append('from script')")
+            case "/robots.txt" if "robots" in scenario:
+                self.reply(scenario["robots"], content_type="text/plain")
             case "/robots.txt" | "/missing":
                 self.reply("", 404)
             case "/start":
@@ -205,6 +216,7 @@ def expand(url: str) -> str:
 
 # Read by scrapper.settings on import.
 os.environ["S3_ENDPOINT_URL"] = expand(scenario.get("s3", ""))
+os.environ["SCRAPPER_IGNORE_HTTPS_ERRORS"] = scenario.get("ignore_https_errors", "")
 os.environ["CKB_RUUTER_INTERNAL"] = f"http://127.0.0.1:{RUUTER_PORT}"
 
 import netguard  # noqa: E402

@@ -633,7 +633,11 @@ scrapperCelery:
     pullPolicy: IfNotPresent
   # Endpoints come from constants.ini (scrapper-configmap.yaml). BROKER_URL
   # is built from rabbitmq.auth (see ckb.scrapper.brokerEnv in _helpers.tpl).
-  env: []
+  # SCRAPPER_IGNORE_HTTPS_ERRORS "true" accepts invalid HTTPS certificates; see
+  # scrapper/README.md.
+  env:
+    - name: SCRAPPER_IGNORE_HTTPS_ERRORS
+      value: "false"
   volumes:
     enabled: false
   extraVolumes: []

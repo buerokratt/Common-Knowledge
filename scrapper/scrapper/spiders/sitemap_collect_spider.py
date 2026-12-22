@@ -13,6 +13,12 @@ from scrapper.utils import is_archive_url
 
 class SitemapCollectSpider(BaseSpider):
     name = "sitemap_collect_spider"
+    custom_settings = {  # pyright: ignore[reportIncompatibleVariableOverride]
+        # Only robots.txt is fetched without the browser here. Scrapy takes a
+        # failed fetch as "everything is allowed", and its certificate check is
+        # stricter than the browser's, so a site that loads could lose its rules.
+        "DOWNLOAD_VERIFY_CERTIFICATES": False,
+    }
 
     def __init__(self, name: str | None = None, **kwargs: object) -> None:
         super().__init__(name, **kwargs)

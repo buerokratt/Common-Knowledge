@@ -21,6 +21,10 @@ SourceFile = LinkToScrape | ApiFileToScrape
 class SpecifiedPagesSpider(BaseSpider):
     name = "specified_pages_spider"
     custom_settings = {  # pyright: ignore[reportIncompatibleVariableOverride]
+        # The pages were picked by an administrator or are already stored, so
+        # nothing is discovered here. Also applies to EntireSourceSpider, which
+        # refreshes stored pages, and UploadedFileSpider. If this is ever turned
+        # on, forbidden pages must not count towards MAX_FAILURES_IN_A_ROW.
         "ROBOTSTXT_OBEY": False,
     }
 

@@ -168,10 +168,16 @@ Service endpoints are read from the repo-root `constants.ini` (shared with Ruute
 - `CELERY_BROKER_URL`: Celery broker URL for task queue
 - `CELERY_RESULT_BACKEND`: Celery result backend URL
 - `S3_ENDPOINT_URL` (scrapper-celery): the object storage uploaded files are fetched from, same value as for file-processing. The scrapper only connects to public addresses; this host and port is the one exception, and only for uploaded files. If the storage is not public and this is not set, scraping uploaded files fails.
+- `SCRAPPER_IGNORE_HTTPS_ERRORS` (scrapper-celery): `true` accepts invalid HTTPS certificates, for every site and for the object storage. Default `false`: such a page fails like any other page that cannot be loaded, and content from an earlier run is kept. Only for sites whose certificate cannot be fixed.
+- `SSL_CERT_FILE` (scrapper-celery): only needed if the object storage uses HTTPS with a certificate from a private CA. Path to that CA's certificate (PEM) in the container; it is used for uploaded files only.
 
 ## Outbound Requests
 
 The scrapper only fetches from public addresses, see `scrapper/outbound.py`. A URL that is refused or cannot be resolved is logged on the source run page and the run continues with the next URL. Its file is marked as failed, or stays finished if it has content from an earlier run. After 20 pages of a site in a row that could not be loaded, whatever the reason, the remaining pages of that site are skipped. A run over an entire source ends after 20 such pages in a row. All browser traffic goes through a local proxy (`netguard/proxy.py`), so the scrapper needs direct internet access: `HTTP_PROXY` and similar variables are not used.
+
+`robots.txt` is obeyed when a site is searched for pages (sitemap collection). It is not checked for pages an administrator listed, for uploaded files, or when stored pages are refreshed.
+
+If part of a page (a script, a request or a frame) comes from a host with an invalid certificate, the page is stored without it and the source run page says so.
 
 ## Tests
 

@@ -74,10 +74,62 @@ def test_normal_pages_and_files() -> None:
 
 
 def test_https() -> None:
-    result = crawl("pages", "https://TLS_SITE/redirect", "https://TLS_SITE/a")
+    result = crawl(
+        "pages",
+        "https://TLS_SITE/redirect",
+        "https://TLS_SITE/a",
+        ignore_https_errors="true",
+    )
     assert result["internal"] == []
     assert len(result["items"]) == 1
     assert "page /a" in bodies(result)
+
+
+def test_invalid_certificate_fails_only_that_page() -> None:
+    result = crawl("pages", "https://TLS_SITE/a", "http://SITE/b", hash="old")
+    assert result["site"] == ["/b"]
+    assert len(result["items"]) == 1
+    # The stored content stays in use.
+    assert result["statuses"] == [["0", "finished"]]
+    assert len(result["errors"]) == 1
+    assert "ERR_CERT_AUTHORITY_INVALID" in result["errors"][0]
+
+
+def test_invalid_certificate_in_plain_download() -> None:
+    result = crawl("uploaded", "https://TLS_SITE/a")
+    assert result["site"] == []
+    assert result["failed"] == 1
+    assert "certificate verify failed" in result["errors"][0]
+
+    result = crawl("uploaded", "https://TLS_SITE/a", ignore_https_errors="true")
+    assert "page /a" in bodies(result)
+
+
+def test_content_blocked_by_an_invalid_certificate_is_reported() -> None:
+    page = "http://SITE/needs-script?TLS_SITE"
+    result = crawl("pages", page)
+    assert "shell" in bodies(result)
+    assert len(result["errors"]) == 1  # one host
+    assert "invalid certificate" in result["errors"][0]
+
+    result = crawl("pages", page, ignore_https_errors="true")
+    assert "from script" in bodies(result)
+    assert result["errors"] == []
+
+
+def test_robots_txt_is_read_whatever_the_certificate() -> None:
+    result = crawl("sitemap", "https://TLS_SITE/start")
+    assert result["site"] == ["/robots.txt"]
+    assert len(result["errors"]) == 1
+
+
+def test_robots_txt_limits_discovery_but_not_refreshes() -> None:
+    robots = "User-agent: *\nDisallow: /start/child\n"
+    result = crawl("sitemap", "http://SITE/start", robots=robots)
+    assert result["site"] == ["/robots.txt", "/start"]
+
+    result = crawl("entire", "http://SITE/start/child", robots=robots)
+    assert result["site"] == ["/start/child"]
 
 
 def test_page_that_navigates_and_html_attachment() -> None:

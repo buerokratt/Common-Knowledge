@@ -525,6 +525,8 @@ services:
       # Uploaded files are fetched from here; the only address the scrapper may
       # reach that is not public. Same value as file-processing-api.
       - S3_ENDPOINT_URL=${S3_ENDPOINT_URL}
+      # "true" accepts invalid HTTPS certificates; see scrapper/README.md.
+      - SCRAPPER_IGNORE_HTTPS_ERRORS=${SCRAPPER_IGNORE_HTTPS_ERRORS:-false}
     depends_on:
       - rabbit-scrapper
     networks:

@@ -8,7 +8,11 @@ from urllib.parse import urlsplit
 
 import requests
 from bs4 import BeautifulSoup
-from playwright.async_api import Error as PlaywrightError, Page
+from playwright.async_api import (
+    Error as PlaywrightError,
+    Page,
+    Request as PlaywrightRequest,
+)
 
 from fake_useragent import UserAgent
 from scrapy import Spider, Request
@@ -23,6 +27,8 @@ from scrapper.utils import send_error, is_archive_url
 
 
 READ_PAGE_ATTEMPTS = 3
+# What the text of a page can depend on, unlike images, styles and fonts.
+CONTENT_RESOURCES = {"document", "script", "xhr", "fetch"}
 
 
 class BaseSpider(Spider):
@@ -37,6 +43,7 @@ class BaseSpider(Spider):
 
         self.ua = UserAgent(platforms="desktop")
         self.report_id = None
+        self.reported_certificate_hosts: set[str] = set()
 
         task = kwargs.get("task")
         if isinstance(task, BaseObject):
@@ -61,14 +68,46 @@ class BaseSpider(Spider):
         return {
             "playwright": True,
             "playwright_include_page": True,
+            "playwright_page_event_handlers": {
+                "requestfailed": "report_blocked_content",
+            },
             "playwright_page_goto_kwargs": {
                 "timeout": 30_000,
                 "wait_until": "load",
             },
             "playwright_context_kwargs": {
-                "ignore_https_errors": True,
+                "ignore_https_errors": self.settings.getbool(
+                    "SCRAPPER_IGNORE_HTTPS_ERRORS"
+                ),
             },
         }
+
+    def report_blocked_content(self, request: PlaywrightRequest) -> None:
+        """Report, once per host, page content lost to an invalid certificate.
+
+        The page itself still loads, so nothing else shows that it is incomplete.
+        """
+        if (
+            "ERR_CERT_" not in (request.failure or "")
+            or request.resource_type not in CONTENT_RESOURCES
+        ):
+            return
+        if request.is_navigation_request():
+            try:
+                if request.frame.parent_frame is None:
+                    return  # the page itself, which fails and is reported as such
+            except PlaywrightError:
+                return  # the page itself, before it has a frame
+        host = urlsplit(request.url).netloc
+        if host in self.reported_certificate_hosts:
+            return
+        self.reported_certificate_hosts.add(host)
+        self.log_error_to_source_run_page(
+            request.url,
+            "scrapper",
+            "Part of a page was not loaded because of an invalid certificate, "
+            "its content may be incomplete",
+        )
 
     def get_headers(self) -> dict:
         return {
