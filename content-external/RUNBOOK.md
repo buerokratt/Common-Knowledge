@@ -658,7 +658,8 @@ first.
 - The four other agencies are derived from `<agency-uuid>`, so cleanup needs
   the same value to find them.
 - `<db-container>`, `<db-user>` and `<db-name>` are the Postgres container,
-  user and database; the local compose values are in `docker-compose.yml`.
+  user and database; the local compose values are in `docker-compose.yml`
+  (the password is `CKB_DB_PASSWORD` in the root `.env`).
 
 ```bash
 # 10k step
