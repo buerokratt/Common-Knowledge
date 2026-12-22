@@ -870,8 +870,8 @@ environment: prefix each command with `docker compose exec content-external`
    `skipped_reasons`, `dead_lettered_count`, `publish_failed_count` and
    `duration_seconds`. Resolve failures before going on. A large skipped count
    on a fresh CKB is expected: documents still scraping, cleaning or
-   `in_review` are held back, and uploaded files are always skipped as
-   `uploaded_file_uncitable`.
+   `in_review` are held back. Uploaded files are published, with an empty
+   `source_url`.
 5. **Spot-check** a few document ids from the report against the container:
    each has as many chunks as the manifest records, and every chunk blob
    carries the document's `source_url`, `source` and `chunk_count`.
@@ -1034,7 +1034,8 @@ export adds a `content-external error` line with the sanitised cause.
 | `export_schedule.last_tick_result: no_agency` | CKB has no agency yet: not a failure, so the next tick is a full interval later | Create the agency in the backoffice ([Step 6](#step-6--first-run-bootstrap)); the next tick exports |
 | Every tick `busy` | A run, drain or reconcile holds the lock past the next tick | Read `duration_seconds`; lengthen the interval |
 | `document deletes unresolved; journalled for the drain`, and deleted documents still in the container | Azure refused the batch delete. The run still commits; the deletes wait in the journal | Check the credential can delete, and that Blob Batch requests reach the account. The drain retries every hour; `reconcile` shows the leftovers as `unrecorded_documents` |
-| Fewer documents in Azure than in the GUI | Only `finished` rows publish; uploaded files are never published | Compare `skipped_reasons` in the report, not totals |
+| Fewer documents in Azure than in the GUI | Only `finished` rows publish | Compare `skipped_reasons` in the report, not totals |
+| Uploaded files missing right after an upgrade from a build that skipped them | A quiet agency stops at Gate 1 until CKB changes | Run `python -m exporter.run_sync --agency-id <id> --force` once |
 | A document stuck after an edit | Dead-lettered: its sidecar or content is invalid | [RUNBOOK.md — Dead-lettered documents](../RUNBOOK.md#dead-lettered-documents) |
 | `legacy_layout_waiting` above 0 for more than a day (run line, `/health` `last_run.legacy_layout_waiting_count`) | After an [upgrade](#upgrading-from-an-earlier-build): a document still in the earlier layout cannot republish, usually a row in `in_review` or a dead-lettered document. Its `metadata.json` stays indexed until it publishes. Quiet ticks are not affected | Find its id in the `waiting:` WARNING of the migrating run and check it in CKB ([RUNBOOK](../RUNBOOK.md#migrating-an-object-store-destination-to-self-describing-chunks)) |
 

@@ -40,7 +40,6 @@ from exporter.services.corpus_guard import (
 )
 from exporter.services.deletion_journal import JOURNAL_DIRNAME, DeletionJournal
 from exporter.services.dead_letter import DeadLetterEntry, DeadLetterStore
-from exporter.services.document_source import UPLOADED_FILE_UNCITABLE
 from exporter.services.locking import run_lock
 from exporter.services.manifest_service import ManifestService
 from exporter.services.manifest_store import ManifestStore
@@ -312,29 +311,89 @@ def test_gate_1_ends_a_quiet_run_before_the_enumeration(world: World) -> None:
     assert last.outcome == "unchanged"
 
 
-def test_an_uploaded_file_does_not_cost_reads_or_disable_gate_1(world: World) -> None:
-    """Skipped at enumeration (document_source.UPLOADED_FILE_UNCITABLE), so
-    it is never read and, unlike a read-time skip, never withholds the
-    watermark: the next quiet run is still `unchanged`."""
-    world.source.put(make_row("d1", updated_at=EARLY), text(3))
+PRESIGNED = (
+    "http://file-processing:8888/ckb/uploads/Juhend.pdf"
+    "?X-Amz-Credential=AKIA%2F20261001&X-Amz-Signature=abc123"
+)
+
+
+def _uploaded(world: World, document_id: str, body: str, link: str) -> None:
+    """An uploaded file as the scrapper leaves it: the presigned download
+    link as the row's url and as the sidecar's source_url and page_title."""
     world.source.put(
-        replace(make_row("u1", updated_at=EARLY), skip_reason=UPLOADED_FILE_UNCITABLE)
+        replace(
+            make_row(document_id, updated_at=EARLY),
+            url=link,
+            page_title=link,
+            is_uploaded=True,
+        ),
+        body,
+        sidecar={"file_type": ".pdf", "source_url": link, "page_title": link},
     )
+
+
+def test_an_uploaded_file_is_published_with_an_empty_source_url(
+    world: World,
+) -> None:
+    """Read and published like any other document, with no citation and
+    with its presigned link nowhere in what reaches the destination. It does
+    not withhold the watermark: the next quiet run is still `unchanged`."""
+    world.source.put(make_row("d1", updated_at=EARLY), text(3))
+    _uploaded(world, "u1", text(3), PRESIGNED)
 
     first = world.export("run-1")
 
     assert first.outcome == "success"
-    assert first.skipped_reasons == {"u1": UPLOADED_FILE_UNCITABLE}
+    assert first.new_count == 2
+    assert first.skipped_reasons == {}
     assert first.documents_held_back == 0
-    assert world.source.reads == ["d1"]
+    assert first.source_url_fallback_count == 0
+    assert sorted(world.source.reads) == ["d1", "u1"]
     manifest = world.manifest()
     assert manifest is not None
     assert manifest.corpus_watermark == EARLY
-    assert set(manifest.documents) == {"d1"}
+    assert set(manifest.documents) == {"d1", "u1"}
+
+    assert isinstance(world.sink, LoggingSink)
+    prefix = f"content/agencies/{AGENCY}/documents/u1/"
+    published = {
+        key: stored.payload
+        for key, stored in world.sink.store.objects.items()
+        if key.startswith(prefix)
+    }
+    assert published
+    assert all(b"X-Amz" not in payload for payload in published.values())
+    record = json.loads(published[f"{prefix}metadata.json"])
+    assert record["source_url"] == ""
+    assert record["source"] == {"file_type": ".pdf", "source_url": "", "page_title": ""}
 
     world.source.reads.clear()
     assert world.export("run-2").outcome == "unchanged"
     assert world.source.reads == []
+
+
+def test_a_new_presigned_link_is_not_a_metadata_change(world: World) -> None:
+    """The link is cleared before the sidecar is hashed, so the link itself
+    is not part of the hash: a sidecar that differs only in it republishes
+    nothing. (A real re-scrape also stamps a new created_at, which does.)"""
+    _uploaded(world, "u1", text(3), PRESIGNED)
+    world.export("run-1")
+    world.verbs.clear()
+
+    _moved(world, "u1")
+    current = world.source.documents["u1"]
+    relinked = PRESIGNED.replace("abc123", "def456")
+    world.source.put(
+        replace(current.row, url=relinked, page_title=relinked),
+        current.text,
+        sidecar={"file_type": ".pdf", "source_url": relinked, "page_title": relinked},
+    )
+
+    report = world.export("run-2")
+
+    assert report.outcome == "success"
+    assert report.unchanged_count == 1
+    assert world.verbs == []
 
 
 def test_a_read_time_skip_still_withholds_the_watermark(world: World) -> None:
@@ -358,16 +417,15 @@ def _dead_letters(world: World) -> dict[str, DeadLetterEntry]:
 
 def test_document_faults_are_dead_lettered_and_nothing_else(tmp_path: Path) -> None:
     """E9: a read-time guard and MAX_CHUNKS_PER_DOCUMENT dead-letter; a row
-    not ready, an uploaded file and a --limit skip are expected, not faults."""
+    not ready and a --limit skip are expected, not faults, and an uploaded
+    file's presigned link is no fault either: it publishes."""
     world = World(tmp_path=tmp_path, sink=LoggingSink(), max_chunks=3)
     world.source.put(
         make_row("big", updated_at=EARLY), text(3), skip_reason="content_too_large"
     )
     world.source.put(make_row("long", updated_at=EARLY), text(60))
     world.source.put(make_row("busy", updated_at=EARLY, status="in_review"), text(3))
-    world.source.put(
-        replace(make_row("up", updated_at=EARLY), skip_reason=UPLOADED_FILE_UNCITABLE)
-    )
+    _uploaded(world, "up", text(3), PRESIGNED)
     world.source.put(make_row("ok", updated_at=EARLY), text(3))
 
     report = world.export("run-1")

@@ -496,8 +496,10 @@ configuration error. CLI runs take the same lock and show up in `/health`.
   was first and last seen, and how many runs in a row found it. The report's
   `dead_lettered_count` and the run line's `dead_lettered=` give the size. It
   leaves the record when a run publishes, deletes or finds it unchanged.
-  Rows that are only not ready yet, uploaded files and `--limit` skips are
-  not faults and are never listed. See
+  Rows that are only not ready yet and `--limit` skips are not faults and
+  are never listed. Uploaded files are not skipped at all: they have no
+  public page, so they are published with `source_url: ""` and their
+  sidecar is cleared of the presigned download link. See
   [RUNBOOK.md](RUNBOOK.md#dead-lettered-documents).
 - **A first run checkpoints.** With no previous manifest, the manifest is
   committed every `BOOTSTRAP_CHECKPOINT_EVERY` published documents (default

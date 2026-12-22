@@ -300,34 +300,75 @@ def test_uploaded_file_nullable_fields_pass_through(
     assert ref.url is ref.page_title is ref.subsector is ref.file_size is None
 
 
-@pytest.mark.parametrize("file_type", ["scraped_file", "api_file"])
-def test_only_uploaded_files_are_skipped_at_enumeration(
-    monkeypatch: pytest.MonkeyPatch, source: CkbDocumentSource, file_type: str
+@pytest.mark.parametrize(
+    ("file_type", "uploaded"),
+    [("scraped_file", False), ("api_file", False), ("uploaded_file", True)],
+)
+def test_no_file_type_is_skipped_at_enumeration(
+    monkeypatch: pytest.MonkeyPatch,
+    source: CkbDocumentSource,
+    file_type: str,
+    uploaded: bool,
 ) -> None:
     _stub(monkeypatch, [ROW | {"type": file_type}])
-    assert source.list_documents(AGENCY)[0].skip_reason is None
+    ref = source.list_documents(AGENCY)[0]
+    assert ref.skip_reason is None
+    assert ref.is_uploaded is uploaded
 
 
-@pytest.mark.parametrize("published", [True, False])
-def test_an_uploaded_file_is_skipped_unread_and_held(
+def test_an_unpublished_uploaded_file_is_read_and_new(
     monkeypatch: pytest.MonkeyPatch,
     source: CkbDocumentSource,
     published_entry: ManifestDocumentEntry,
-    published: bool,
 ) -> None:
-    """Never read on any run, so it costs no S3 call, and never deleted."""
     _stub(monkeypatch, [ROW | {"type": "uploaded_file", "url": None}])
     refs = source.list_documents(AGENCY)
     fingerprint = published_entry.chunker_fingerprint
-    entry = published_entry if published else None
-    assert refs[0].skip_reason == document_source.UPLOADED_FILE_UNCITABLE
-    assert not needs_read(entry, refs[0], chunker_fingerprint=fingerprint)
-    result = classify(
-        _manifest(published_entry) if published else None, refs, fingerprint
+    assert needs_read(None, refs[0], chunker_fingerprint=fingerprint)
+
+
+PRESIGNED = (
+    "http://file-processing:8888/ckb/uploads/agency/source/Juhend.pdf"
+    "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIA%2F20261001"
+    "&X-Amz-Expires=3600&X-Amz-Signature=abc123"
+)
+
+
+@pytest.mark.parametrize("row_url", [None, PRESIGNED])
+def test_an_uploaded_file_is_read_with_an_empty_citation(
+    reader: CkbDocumentSource, unread_ref: DocumentRef, s3: Stubber, row_url: str | None
+) -> None:
+    """The scrapper writes the presigned download link as source_url and,
+    for a PDF, as page_title. Neither may leave the service; the document is
+    still read and published, with source_url ""."""
+    ref = replace(
+        unread_ref,
+        url=row_url,
+        page_title=row_url,
+        metadata_key="uploads/cleaned.meta.json",
+        is_uploaded=True,
     )
-    assert [change.document_id for change in result.skipped] == ["document-1"]
-    assert result.skipped[0].reason == document_source.UPLOADED_FILE_UNCITABLE
-    assert result.skipped[0].held is published
+    sidecar = {
+        "file_type": ".pdf",
+        "source_url": PRESIGNED,
+        "page_title": PRESIGNED,
+        "metadata": {"cleaned": True, "language": "et"},
+    }
+    _object(s3, "uploads/cleaned.meta.json", json.dumps(sidecar).encode())
+    _object(s3, "uploads/cleaned.txt", b"Juhend")
+
+    result = reader.read(ref)
+
+    assert result.ref.skip_reason is None
+    assert result.text == "Juhend"
+    assert result.sidecar is not None
+    assert result.sidecar.source_url == ""
+    assert result.sidecar.source_url_origin == "none"
+    published = json.dumps(dict(result.sidecar.sidecar), default=dict)
+    assert "X-Amz" not in published
+    assert result.sidecar.sidecar["source_url"] == ""
+    assert result.sidecar.sidecar["page_title"] == ""
+    assert result.sidecar.sidecar["file_type"] == ".pdf"
 
 
 @pytest.mark.parametrize("file_type", ["scraped_file", "uploaded_file"])
