@@ -9,9 +9,10 @@ document itself, which no amount of waiting will fix:
 - MAX_CHUNKS_PER_DOCUMENT, which can only fire after chunking.
 
 Not dead-lettered, because each is expected or someone else's fault: a row
-that is not ready (`in_review` can last days), a --limit skip, an uploaded
-file skipped by policy at enumeration, and a destination that did not confirm
-an upsert (F18 reports those as publish_failures).
+that is not ready (`in_review` can last days), a --limit skip, and a
+destination that did not confirm an upsert (F18 reports those as
+publish_failures). An uploaded file's presigned link is no fault either: it
+is published with an empty source_url (core/metadata.py).
 
 WHY ONE RECORD AND NOT A LOG. These documents are read again on every run —
 their verdict depends on configuration and content, so they withhold the

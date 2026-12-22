@@ -816,7 +816,7 @@ listed **Gate 1 cannot skip a quiet tick** and every run walks every row
 | `content_missing` | The row names a content object that is not in CKB's bucket | Re-scrape or re-clean the page; the row and the bucket disagree |
 | `content_key_invalid`, `metadata_key_invalid` | The URL column is neither a bare key nor `s3://<S3_BUCKET_NAME>/…` | Check `S3_BUCKET_NAME` first, then the row |
 | `sidecar_missing`, `sidecar_invalid_json`, `sidecar_undecodable`, `sidecar_not_an_object` | The metadata sidecar is absent or does not parse | Re-clean it in CKB |
-| `invalid_source_url`, `uncitable_source_url` | No usable citation, or a presigned or credential-carrying one | Fix the page's URL in CKB; a signed URL is never published |
+| `invalid_source_url`, `uncitable_source_url` | No usable citation, or a presigned or credential-carrying one | Fix the page's URL in CKB; a signed URL is never published. Uploaded files never land here: they are published with `source_url: ""` |
 
 Each fix in CKB writes a new row version, so the next run reads the document
 again and removes it from the record once it publishes. Raising a limit
