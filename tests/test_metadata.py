@@ -5,6 +5,7 @@ import dataclasses
 import hashlib
 import inspect
 import json
+import time
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -123,6 +124,7 @@ def test_parsing_takes_bytes_never_a_key_or_path() -> None:
         "data",
         "row_url",
         "require_sidecar",
+        "uploaded",
     ]
 
 
@@ -456,6 +458,160 @@ def test_ordinary_urls_are_not_mistaken_for_signed_ones(url: str) -> None:
     assert not isinstance(resolve_source_url(url, None), SidecarRejection)
 
 
+# --- uploaded files: published with no citation -------------------------------
+
+
+def uploaded_sidecar(link: str = SIGNED_URLS[0], **overrides: object) -> dict[str, Any]:
+    """What the scrapper writes for an uploaded PDF: the presigned download
+    link as source_url and, having no <title> to read, as page_title."""
+    return (
+        cleaned_sidecar(file_type=".pdf", source_url=link, page_title=link) | overrides
+    )
+
+
+def parsed_uploaded(
+    sidecar: dict[str, Any] | None, row_url: str | None = None
+) -> ParsedSidecar:
+    result = parse_sidecar(
+        None if sidecar is None else encode(sidecar),
+        row_url=row_url,
+        require_sidecar=sidecar is not None,
+        uploaded=True,
+    )
+    assert isinstance(result, ParsedSidecar), result
+    return result
+
+
+@pytest.mark.parametrize("signed", SIGNED_URLS, ids=lambda u: u[:48])
+def test_an_uploaded_file_is_cleared_of_its_signed_link(signed: str) -> None:
+    parsed = parsed_uploaded(uploaded_sidecar(signed), row_url=signed)
+    assert (parsed.source_url, parsed.source_url_origin) == ("", metadata.NO_CITATION)
+    assert parsed.source_url_mismatch is False
+    assert to_json_dict(parsed.sidecar) == cleaned_sidecar(
+        file_type=".pdf", source_url="", page_title=""
+    )
+    assert parsed.metadata_sha256 == metadata_sha256(parsed.sidecar)
+    record = build(parsed, url=signed, is_uploaded=True)
+    published = json.dumps(to_json_dict(record), ensure_ascii=False)
+    assert signed not in published
+    assert record.source_url == ""
+
+
+# Signed links _check_url() would call invalid before it looks for a
+# signature: one over its length limit (a long non-Latin filename,
+# percent-encoded), one whose scheme is not http(s), and one with a raw space.
+LONG_SIGNED = (
+    "https://s3.example.ee/ckb/uploads/"
+    + "%D0%9F" * 400
+    + ".pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIA"
+    "&X-Amz-Signature=abc123"
+)
+S3_SIGNED = "s3://ckb/uploads/a.pdf?X-Amz-Signature=abc123"
+SPACED_SIGNED = "https://s3.example.ee/ckb/uploads/Minu juhend.pdf?X-Amz-Signature=abc"
+
+
+def test_the_long_link_is_one_check_url_calls_invalid() -> None:
+    """The premise of the cases below: _check_url() rejects these as
+    invalid, so a sanitiser that relied on it would keep them."""
+    assert len(LONG_SIGNED) > 2048
+    for link in (LONG_SIGNED, S3_SIGNED, SPACED_SIGNED):
+        assert resolve_source_url(link, None) is SidecarRejection.INVALID_SOURCE_URL
+
+
+@pytest.mark.parametrize(
+    "sidecar",
+    [
+        uploaded_sidecar(page_title="Juhend " + SIGNED_URLS[0] + " (koopia)"),
+        uploaded_sidecar(metadata={"cleaned": True, "links": [SIGNED_URLS[2]]}),
+        uploaded_sidecar(LONG_SIGNED),
+        uploaded_sidecar(S3_SIGNED),
+        uploaded_sidecar(SPACED_SIGNED),
+        uploaded_sidecar(page_title="Vaata " + LONG_SIGNED + " ja " + S3_SIGNED),
+        uploaded_sidecar(metadata={"cleaned": True, SIGNED_URLS[0]: "x"}),
+    ],
+    ids=[
+        "inside-a-title",
+        "nested-in-a-list",
+        "over-2048-characters",
+        "s3-scheme",
+        "raw-space",
+        "long-and-s3-inside-a-title",
+        "as-a-key",
+    ],
+)
+def test_a_signed_link_anywhere_in_an_uploaded_sidecar_is_cleared(
+    sidecar: dict[str, Any],
+) -> None:
+    parsed = parsed_uploaded(sidecar)
+    published = json.dumps(to_json_dict(parsed.sidecar), ensure_ascii=False)
+    assert "Signature" not in published and "sig=" not in published
+    record = build(parsed, is_uploaded=True)
+    assert "Signature" not in json.dumps(to_json_dict(record), ensure_ascii=False)
+
+
+def test_finding_links_in_a_huge_title_takes_linear_time() -> None:
+    """A 1 MB run of letters with no "://": an unbounded scheme in the link
+    pattern would rescan to its end from every position (quadratic, hours),
+    and an uploaded HTML file controls its own title. Both passes, the
+    sanitiser and the check before publishing, run here."""
+    title = "a" * 1_000_000
+    started = time.perf_counter()
+    record = build(
+        parsed_uploaded(uploaded_sidecar(page_title=title)), is_uploaded=True
+    )
+    assert time.perf_counter() - started < 5
+    assert record.source["page_title"] == title
+
+
+def test_an_uploaded_files_real_title_and_fields_are_kept() -> None:
+    """Only signed values are cleared: an HTML upload with a <title>, and an
+    ordinary public URL in some other field, pass through."""
+    sidecar = uploaded_sidecar(page_title="Õppetoetuse juhend", external_id=PAGE)
+    parsed = parsed_uploaded(sidecar)
+    assert parsed.sidecar["page_title"] == "Õppetoetuse juhend"
+    assert parsed.sidecar["external_id"] == PAGE
+    assert parsed.sidecar["source_url"] == ""
+
+
+def test_a_new_presigned_link_does_not_move_an_uploaded_files_hash() -> None:
+    assert (
+        parsed_uploaded(uploaded_sidecar(SIGNED_URLS[0])).metadata_sha256
+        == parsed_uploaded(uploaded_sidecar(SIGNED_URLS[1])).metadata_sha256
+    )
+
+
+def test_an_uploaded_file_with_no_sidecar_still_has_an_empty_citation() -> None:
+    parsed = parsed_uploaded(None, row_url=SIGNED_URLS[0])
+    assert parsed.source_url == ""
+    assert to_json_dict(parsed.sidecar) == {"source_url": ""}
+
+
+def test_an_uploaded_sidecar_that_does_not_parse_is_still_rejected() -> None:
+    assert (
+        parse_sidecar(b"{not json", row_url=None, require_sidecar=True, uploaded=True)
+        is SidecarRejection.INVALID_JSON
+    )
+    assert (
+        parse_sidecar(None, row_url=None, require_sidecar=True, uploaded=True)
+        is SidecarRejection.MISSING
+    )
+
+
+@pytest.mark.parametrize("signed", SIGNED_URLS[:3], ids=lambda u: u[:48])
+def test_a_scraped_file_with_a_signed_url_is_still_uncitable(signed: str) -> None:
+    """The exception is for uploaded files only; nothing else changes."""
+    assert (
+        parse(encode(cleaned_sidecar(source_url=signed)), row_url=None)
+        is SidecarRejection.UNCITABLE_SOURCE_URL
+    )
+
+
+def test_an_empty_citation_is_refused_for_anything_but_an_uploaded_file() -> None:
+    parsed = parsed_uploaded(uploaded_sidecar())
+    with pytest.raises(ValueError, match="not citable"):
+        build(parsed)
+
+
 # --- C3: canonical metadata hash ---------------------------------------------
 
 
@@ -630,6 +786,58 @@ def test_a_parsed_sidecar_parse_sidecar_would_not_produce_raises(
 ) -> None:
     with pytest.raises(ValueError):
         build(parsed)
+
+
+@pytest.mark.parametrize(
+    "parsed",
+    [
+        hand_built(cleaned_sidecar(source_url="")),
+        hand_built(
+            cleaned_sidecar(source_url=""), source_url="", source_url_origin="row"
+        ),
+        hand_built(
+            cleaned_sidecar(source_url="", page_title=SIGNED_URLS[0]),
+            source_url="",
+            source_url_origin="none",
+        ),
+        hand_built(
+            cleaned_sidecar(source_url=SIGNED_URLS[0]),
+            source_url="",
+            source_url_origin="none",
+        ),
+        hand_built(cleaned_sidecar(), source_url="", source_url_origin="none"),
+        hand_built(
+            cleaned_sidecar(source_url="", page_title=LONG_SIGNED),
+            source_url="",
+            source_url_origin="none",
+        ),
+        hand_built(
+            cleaned_sidecar(source_url="", page_title=S3_SIGNED),
+            source_url="",
+            source_url_origin="none",
+        ),
+        hand_built(
+            cleaned_sidecar(source_url="", metadata={SIGNED_URLS[0]: True}),
+            source_url="",
+            source_url_origin="none",
+        ),
+    ],
+    ids=[
+        "a-citation",
+        "wrong-origin",
+        "signed-title",
+        "signed-sidecar-url",
+        "sidecar-still-cites",
+        "long-signed-title",
+        "s3-signed-title",
+        "signed-key",
+    ],
+)
+def test_an_uploaded_record_parse_sidecar_would_not_produce_raises(
+    parsed: ParsedSidecar,
+) -> None:
+    with pytest.raises(ValueError):
+        build(parsed, is_uploaded=True)
 
 
 def test_record_identity_is_the_fixed_chunk_subset() -> None:
