@@ -148,6 +148,12 @@ def second_server() -> Iterator[_Server]:
         "2002:a00:1::",  # 6to4 of 10.0.0.1
         "2002:808:808::",  # 6to4 is blocked as a whole
         "ff02::1",
+        "192.88.99.1",  # 6to4 relay
+        "168.63.129.16",  # Azure platform
+        "::ffff:168.63.129.16",
+        "64:ff9b::a83f:8110",  # NAT64 of 168.63.129.16
+        "fec0::1",  # site-local
+        "5f00::1",  # segment routing
     ],
 )
 def test_non_public_addresses(address: str) -> None:
@@ -158,6 +164,7 @@ def test_non_public_addresses(address: str) -> None:
     "address",
     [
         "8.8.8.8",
+        "168.63.129.17",
         PUBLIC_IP,
         "2001:4860:4860::8888",
         "::ffff:8.8.8.8",
