@@ -1,0 +1,39 @@
+name: Scrapper Service Tests
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "scrapper/**"
+      - "netguard/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/test-scrapper.yml"
+
+jobs:
+  tests:
+    name: Tests (local servers and Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.13"
+
+      - name: Install Python
+        run: uv python install
+
+      - name: Sync scrapper + dev deps
+        run: uv sync --frozen --no-dev --extra scrapper --group dev
+
+      - name: Install Chromium
+        run: uv run --no-sync playwright install --with-deps chromium
+
+      - name: Run tests
+        # Not part of the root test run: scrapper/ and cleaning/ both have
+        # top-level packages named `api` and `worker`.
+        run: uv run --no-sync pytest -c scrapper/pytest.ini scrapper/tests -v

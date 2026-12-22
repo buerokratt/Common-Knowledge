@@ -7,7 +7,8 @@ rejects it unless every address it resolves to is publicly routable.
 
 A check before the request is not enough on its own: the name can resolve
 differently when the connection is made (DNS rebinding). ``netguard.http``
-also checks the address each connection actually reached.
+also checks the address each connection actually reached, and ``netguard.proxy``
+connects only to addresses that were checked.
 
 Only ``allowed_hosts`` passed in by the caller are exempt. There is no global
 exception list.
@@ -55,6 +56,14 @@ class BlockedDestinationError(ValueError):
     """
 
 
+class UnresolvableHostError(BlockedDestinationError):
+    """The host name could not be resolved.
+
+    Blocked like any other destination that cannot be checked, but possibly a
+    passing DNS problem, so a caller may try again.
+    """
+
+
 def is_public_ip(address: str | IPAddress) -> bool:
     """True if *address* is a publicly routable unicast address."""
     ip = ipaddress.ip_address(address) if isinstance(address, str) else address
@@ -86,6 +95,26 @@ def resolve(host: str, port: int) -> list[str]:
     return list(dict.fromkeys(str(info[4][0]) for info in infos))
 
 
+def resolve_public(host: str, port: int) -> list[str]:
+    """Addresses of *host*, all of them public.
+
+    Raises BlockedDestinationError if any address is not public, and
+    UnresolvableHostError if there is none.
+    """
+    try:
+        addresses = resolve(host, port)
+    except (OSError, UnicodeError) as e:
+        raise UnresolvableHostError(f"cannot resolve {host!r}: {e}") from e
+    if not addresses:
+        raise UnresolvableHostError(f"{host!r} resolves to no address")
+    blocked = [a for a in addresses if not is_public_ip(a)]
+    if blocked:
+        raise BlockedDestinationError(
+            f"{host!r} resolves to non-public address {', '.join(blocked)}"
+        )
+    return addresses
+
+
 def check_url(url: str, allowed_hosts: Iterable[str] = ()) -> None:
     """Raise BlockedDestinationError unless *url* may be fetched.
 
@@ -105,14 +134,4 @@ def check_url(url: str, allowed_hosts: Iterable[str] = ()) -> None:
         port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
     except ValueError as e:
         raise BlockedDestinationError(f"invalid port in {url!r}") from e
-    try:
-        addresses = resolve(host, port)
-    except (OSError, UnicodeError) as e:
-        raise BlockedDestinationError(f"cannot resolve {host!r}: {e}") from e
-    if not addresses:
-        raise BlockedDestinationError(f"{host!r} resolves to no address")
-    blocked = [a for a in addresses if not is_public_ip(a)]
-    if blocked:
-        raise BlockedDestinationError(
-            f"{host!r} resolves to non-public address {', '.join(blocked)}"
-        )
+    resolve_public(host, port)

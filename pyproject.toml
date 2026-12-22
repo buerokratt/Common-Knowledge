@@ -32,6 +32,7 @@ scrapper = [
     "pydantic-settings==2.10.1",
     "scrapy-playwright==0.0.46",
     "fake-useragent==2.2.0",
+    "requests==2.33.0",
     "beautifulsoup4==4.14.3",
 ]
 scheduler = [
@@ -196,4 +197,4 @@ extraPaths = ["scheduler"]
 
 [[tool.pyright.executionEnvironments]]
 root = "scrapper"
-extraPaths = ["scrapper"]
+extraPaths = ["scrapper", "."]

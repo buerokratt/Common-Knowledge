@@ -25,7 +25,7 @@ declaration:
         description: "urls to run"
       - field: hash
         type: string
-        description: "current scraped data hash"
+        description: "scraped data hash, empty if that version was never cleaned"
 */
 SELECT
     copy_row_with_modifications(
@@ -36,7 +36,23 @@ SELECT
             'updated_at', '::TIMESTAMP WITH TIME ZONE', NOW()::VARCHAR
         ]::VARCHAR[]
     ),
-    base_id as id, url, original_data_hash as hash, source_base_id, agency_base_id, type, external_id
+    base_id as id, url,
+    -- An unchanged hash makes the scrapper skip the file as finished, so it is
+    -- only returned if this version was cleaned. A stopped run leaves files in
+    -- `scraping`; for those the status before it counts.
+    CASE
+        WHEN cleaned_data_url IS NOT NULL AND (
+            SELECT previous.status
+            FROM data_collection.source_file previous
+            WHERE previous.base_id = :base_id::UUID
+                AND previous.status <> 'scraping'
+            ORDER BY previous.updated_at DESC
+            LIMIT 1
+        ) = 'finished'
+            THEN original_data_hash
+        ELSE ''
+    END AS hash,
+    source_base_id, agency_base_id, type, external_id
 FROM data_collection.source_file
 WHERE base_id = :base_id::UUID AND
     updated_at = (
