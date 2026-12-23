@@ -12,6 +12,11 @@ spec:
     metadata:
       labels:
         app: {{ .Values.searchService.nameOverride | default "search-service" }}
+      {{- if .Values.opensearch.enabled }}
+      annotations:
+        # Restarts it with OpenSearch's new CA when the certificates are made anew.
+        checksum/opensearch-certs: {{ include "ckb.opensearch.certChecksum" . }}
+      {{- end }}
     spec:
       restartPolicy: {{ .Values.searchService.restartPolicy }}
       containers:
@@ -21,19 +26,53 @@ spec:
           ports:
             - containerPort: {{ .Values.searchService.service.port }}
           env:
+            {{- if .Values.opensearch.enabled }}
+            {{- range .Values.searchService.env }}
+            {{- if hasPrefix "OPENSEARCH_" .name }}
+            {{- fail (printf "searchService.env must not set %s while opensearch.enabled: the chart sets the OpenSearch address and login" .name) }}
+            {{- end }}
+            {{- end }}
+            - name: OPENSEARCH_URL
+              value: "https://{{ .Values.opensearch.nameOverride | default "opensearch-node" }}:{{ .Values.opensearch.service.node.ports.rest }}"
+            - name: OPENSEARCH_USERNAME
+              value: search-service
+            - name: OPENSEARCH_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ckb.opensearch.authSecretName" . }}
+                  key: search-service-password
+            - name: OPENSEARCH_CA_CERT
+              value: /opensearch-ca/ca.crt
+            {{- end }}
             {{- range .Values.searchService.env }}
             - name: {{ .name }}
               value: {{ .value | quote }}
             {{- end }}
-          {{- if .Values.searchService.volumes.enabled }}
+          {{- if or .Values.opensearch.enabled .Values.searchService.volumes.enabled }}
           volumeMounts:
+            {{- if .Values.opensearch.enabled }}
+            - name: opensearch-ca
+              mountPath: /opensearch-ca
+              readOnly: true
+            {{- end }}
+{{- if .Values.searchService.volumes.enabled }}
 {{- range .Values.searchService.extraVolumeMounts }}
             - name: {{ .name }}
               mountPath: {{ .mountPath }}
 {{- end }}
+{{- end }}
           {{- end }}
-      {{- if .Values.searchService.volumes.enabled }}
+      {{- if or .Values.opensearch.enabled .Values.searchService.volumes.enabled }}
       volumes:
+        {{- if .Values.opensearch.enabled }}
+        - name: opensearch-ca
+          secret:
+            secretName: {{ include "ckb.opensearch.tlsSecretName" . }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+{{- if .Values.searchService.volumes.enabled }}
 {{- range .Values.searchService.extraVolumes }}
         - name: {{ .name }}
           {{- if .configMap }}
@@ -44,6 +83,7 @@ spec:
           secret:
             secretName: {{ .secret.secretName }}
           {{- end }}
+{{- end }}
 {{- end }}
       {{- end }}
 {{- end }}

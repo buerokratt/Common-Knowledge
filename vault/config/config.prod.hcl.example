@@ -1,0 +1,50 @@
+# Production Vault config. Copy to config.prod.hcl (git-ignored), fill in the
+# seal stanza, put the certificate and key in vault/tls/, and set in the root
+# .env:
+#   CKB_VAULT_CONFIG=config.prod.hcl
+#   CKB_VAULT_ADDR=https://ckb-vault:8200
+#   CKB_VAULT_CACERT=/vault/tls/ca.crt
+# The certificate must be valid for the name ckb-vault.
+
+storage "file" {
+  path = "/vault/file"
+}
+
+listener "tcp" {
+  address       = "0.0.0.0:8200"
+  tls_cert_file = "/vault/tls/vault.crt"
+  tls_key_file  = "/vault/tls/vault.key"
+}
+
+# Auto-unseal: Vault unseals itself at start, so no unseal keys are kept on
+# disk. vault-init then stores only recovery keys, in recovery-keys.json on
+# the vault-init-data volume: move them somewhere safe and delete them there.
+# Use one seal stanza. Transit, with another Vault (its token from the
+# VAULT_TOKEN variable of the vault service):
+seal "transit" {
+  address    = "https://<unseal-vault>:8200"
+  key_name   = "ckb-autounseal"
+  mount_path = "transit/"
+}
+# Or a cloud KMS, for example:
+# seal "awskms" {
+#   region     = "eu-north-1"
+#   kms_key_id = "<key id>"
+# }
+# seal "azurekeyvault" {
+#   tenant_id  = "<tenant id>"
+#   vault_name = "<key vault name>"
+#   key_name   = "<key name>"
+# }
+
+api_addr = "https://ckb-vault:8200"
+
+disable_mlock = true
+disable_cache = false
+ui            = false
+
+default_lease_ttl = "168h"
+max_lease_ttl     = "720h"
+
+log_level  = "INFO"
+log_format = "json"
