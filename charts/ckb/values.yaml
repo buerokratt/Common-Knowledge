@@ -39,11 +39,23 @@ database:
       value: "ckb_db"
     - name: PGDATA
       value: /var/lib/postgresql/data/pgdata
+  # The CKB database password. No default: give it with --set-string or a
+  # values file kept out of git, or name an existing Secret.
+  #   create: true  -> the chart makes <release>-db-secret from
+  #                    keys.POSTGRES_PASSWORD (rendering fails if it is empty).
+  #   create: false -> existingSecret names a Secret with the key "password".
+  # Postgres, Resql and the Liquibase job all read it from there. Postgres
+  # keeps the password it was first created with, so for existing data give
+  # that one.
   secret:
     create: true
-    name: database-secret
+    existingSecret: ""
     keys:
-      POSTGRES_PASSWORD: "01234"
+      POSTGRES_PASSWORD: ""
+  # sslmode for Resql's and Liquibase's JDBC URLs. Empty is pgjdbc's default,
+  # prefer, which falls back to plain text. The chart's own Postgres has no
+  # TLS: set require or verify-full only for a database that has it.
+  sslMode: ""
   resources: {}
   nodeSelector: {}
   tolerations: []
@@ -64,11 +76,6 @@ liquibase:
   repo: "https://github.com/buerokratt/Common-Knowledge.git"
   branch: "v2.0.0"
   path: "DSL/Liquibase"
-  env:
-    - name: POSTGRES_USER
-      value: "byk"
-    - name: LIQUIBASE_URL
-      value: "jdbc:postgresql://ckb-database:5432/ckb_db"
 
 # --- File Processing API --------------------------------------------------------
 fileProcessing:
@@ -150,11 +157,11 @@ resqlCkb:
     # The chart's database Service is <release>-database
     # (templates/database-service.yaml); rendered through tpl.
     - name: SQLMS_DATASOURCES_0_JDBCURL
-      value: "jdbc:postgresql://{{ .Release.Name }}-database:5432/ckb_db"
+      value: "jdbc:postgresql://{{ .Release.Name }}-database:5432/ckb_db{{ include \"ckb.jdbcSslParam\" .Values.database.sslMode }}"
     - name: SQLMS_DATASOURCES_0_USERNAME
       value: "byk"
-    - name: SQLMS_DATASOURCES_0_PASSWORD
-      value: "01234"
+    # SQLMS_DATASOURCES_0_PASSWORD comes from the database Secret
+    # (database.secret), see resql-ckb-deployment.yaml.
     - name: LOGGING_LEVEL_ROOT
       value: "INFO"
   volumes:
@@ -266,6 +273,20 @@ ruuterInternal:
   # through the first-deployment bootstrap (content-external/RUNBOOK.md), then:
   #   --set ruuterInternal.chatbotWidgetDomainId=<uuid>
   chatbotWidgetDomainId: ""
+  # CentOps sync (DSL agency/sync-to-centops.yml). Ruuter reads [#NAME] only
+  # from /app/constants.ini, so an init container appends these to an
+  # in-memory copy of that file: the API key and secret stay out of the
+  # ConfigMap. All empty: the sync is not configured.
+  #   existingSecret: a Secret with the keys "api_key" and "api_secret".
+  #   Otherwise the chart makes <release>-centops-secret from apiKey and
+  #   apiSecret, if given (--set-string).
+  centops:
+    url: ""
+    clientId: ""
+    existingSecret: ""
+    apiKey: ""
+    apiSecret: ""
+  constantsInitImage: busybox:1.37
   config:
     constantsIni: |-
       configmap somehow
@@ -411,7 +432,7 @@ opensearch:
   nameOverride: opensearch-node
   image:
     repository: opensearchproject/opensearch
-    tag: "2.11.1"
+    tag: "2.19.4"
     pullPolicy: IfNotPresent
   service:
     annotations: {}
@@ -429,10 +450,33 @@ opensearch:
       value: "true"
     - name: OPENSEARCH_JAVA_OPTS
       value: "-Xms1g -Xmx1g"
-    - name: plugins.security.disabled
-      value: "true"
     - name: node.max_local_storage_nodes
       value: '2'
+  # The security plugin: TLS and a login for every request. Two users: admin,
+  # for operators, and search-service, limited to its source_* indices.
+  #   existingSecret: a Secret with the keys "admin-password" and
+  #   "search-service-password". Otherwise the chart makes
+  #   <release>-opensearch-auth from the two passwords below (--set-string).
+  # OpenSearch reads the users only when it first sets up security. To change
+  # a password later, see content-external/docs/staging-deployment.md.
+  security:
+    existingSecret: ""
+    adminPassword: ""
+    searchServicePassword: ""
+  # Certificates for TLS between nodes and for HTTPS.
+  #   existingSecret: a Secret with the keys ca.crt, node.crt, node.key,
+  #   admin.crt and admin.key (PEM, keys in PKCS#1 or PKCS#8). node.crt must
+  #   be valid for the Service name, admin.crt's subject is adminDn and
+  #   node.crt's is nodeDn, each a single CN=<name> (OpenSearch would split a
+  #   DN with commas). Otherwise the chart makes <release>-opensearch-tls
+  #   once, with its own CA, and keeps it on upgrades unless the Service
+  #   name, namespace or a DN changes. Keeping it needs
+  #   cluster access while rendering: Argo CD renders without it and would
+  #   make new certificates on every sync, so there set existingSecret.
+  tls:
+    existingSecret: ""
+    adminDn: "CN=opensearch-admin"
+    nodeDn: "CN=opensearch-node"
   persistence:
     enabled: true
     size: 5Gi
@@ -447,15 +491,23 @@ searchService:
   nameOverride: search-service
   image:
     repository: ghcr.io/buerokratt/common-knowledge
+    # Built before search-service could log in to OpenSearch, which this
+    # chart's OpenSearch now requires: with it every search fails (401).
+    # Build an image from this version first and set its tag here.
+    # .github/workflows/build-search.yml builds one, tagged
+    # search-<RELEASE>-<VERSION>.<BUILD>.<FIX> from .env.search, when a change
+    # to .env.search is pushed to v2.0.0.
     tag: search-service-dev-1-1-1
     pullPolicy: IfNotPresent
   service:
     type: ClusterIP
     port: 3000
     externalPort: 3009
+  # OPENSEARCH_URL and its login come from the chart's OpenSearch (see
+  # search-service-deployment.yaml). With opensearch.enabled=false, set
+  # OPENSEARCH_URL, OPENSEARCH_USERNAME, OPENSEARCH_PASSWORD and
+  # OPENSEARCH_CA_CERT here instead.
   env:
-    - name: OPENSEARCH_URL
-      value: "http://opensearch-node:9200"
     - name: DATA_PATH
       value: "/app/data"
     - name: PORT
@@ -481,15 +533,17 @@ tim:
   service:
     type: ClusterIP
     port: 8085
-  env:
-    - name: POSTGRES_PASSWORD
-      valueFrom:
-        secretKeyRef:
-          name: tim-postgres-secret
-          key: POSTGRES_PASSWORD
+  # TIM's passwords. No defaults: give config.jwt_keystore_password (6+
+  # characters) and config.oauth2_client_secret, or set create: false and
+  # name an existing Secret with the keys "oauth2_client_secret" and
+  # "jwt_integration_key_store_password". The database password comes from
+  # timPostgresql.secret.
+  secret:
+    create: true
+    name: tim-env-secret
   config:
     security_allowlist_jwt: "ruuter,ruuter-internal,data-mapper,resql,tim,tim-postgresql,chat-widget,127.0.0.1,::1"
-    jwt_keystore_password: "defaultpassword"
+    jwt_keystore_password: ""          # secret, see tim.secret
     jwt_issuer: "tim-issuer"
     spring_profiles_active: "dev"
     logging_level_root: "DEBUG"
@@ -498,7 +552,7 @@ tim:
     legacy_referer_marker: "NA"
     legacy_url: "NA"
     oauth2_client_id: "your-client-id"
-    oauth2_client_secret: "my-secret-value"
+    oauth2_client_secret: ""           # secret, see tim.secret
     oauth2_client_scope: "read,write"
     oauth2_user_auth_uri: "https://tara-test.ria.ee/oidc/authorize"
     oauth2_access_token_uri: "https://tara-test.ria.ee/oidc/token"
@@ -528,13 +582,20 @@ timPostgresql:
       value: "tim"
     - name: POSTGRES_DB
       value: "tim"
-    - name: POSTGRES_HOST_AUTH_METHOD
-      value: "trust"
+  # The TIM database password. No default.
+  #   create: true  -> the chart makes the Secret `name` from
+  #                    keys.POSTGRES_PASSWORD (rendering fails if it is empty).
+  #   create: false -> `name` is an existing Secret with the key
+  #                    "POSTGRES_PASSWORD".
+  # A database created by an older chart still accepts any password (its
+  # pg_hba.conf says "trust"): see content-external/docs/staging-deployment.md.
   secret:
     create: true
     name: tim-postgres-secret
     keys:
-      POSTGRES_PASSWORD: "Ab123"
+      POSTGRES_PASSWORD: ""
+  # sslmode for TIM's JDBC URL, as database.sslMode.
+  sslMode: ""
   persistence:
     enabled: true
     size: 1Gi
@@ -553,10 +614,9 @@ scrapperServer:
   service:
     type: ClusterIP
     port: 8080
-  # Endpoints come from constants.ini (scrapper-configmap.yaml)
-  env:
-    - name: BROKER_URL
-      value: "pyamqp://admin:admin@rabbit-scrapper/scrapper"
+  # Endpoints come from constants.ini (scrapper-configmap.yaml). BROKER_URL
+  # is built from rabbitmq.auth (see ckb.scrapper.brokerEnv in _helpers.tpl).
+  env: []
   volumes:
     enabled: false
   extraVolumes: []
@@ -571,10 +631,9 @@ scrapperCelery:
     repository: ghcr.io/buerokratt/common-knowledge
     tag: scrapper-server-dev-1-1-1
     pullPolicy: IfNotPresent
-  # Endpoints come from constants.ini (scrapper-configmap.yaml)
-  env:
-    - name: BROKER_URL
-      value: "pyamqp://admin:admin@rabbit-scrapper/scrapper"
+  # Endpoints come from constants.ini (scrapper-configmap.yaml). BROKER_URL
+  # is built from rabbitmq.auth (see ckb.scrapper.brokerEnv in _helpers.tpl).
+  env: []
   volumes:
     enabled: false
   extraVolumes: []
@@ -917,13 +976,19 @@ rabbitmq:
     type: ClusterIP
     amqpPort: 5672
     uiPort: 15672
-  env:
-    - name: RABBITMQ_DEFAULT_USER
-      value: "admin"
-    - name: RABBITMQ_DEFAULT_PASS
-      value: "admin"
-    - name: RABBITMQ_DEFAULT_VHOST
-      value: "scrapper"
+  # The broker login for RabbitMQ and both scrappers. No default password.
+  #   create: true  -> the chart makes <release>-rabbitmq-secret from
+  #                    username and password. Letters and digits only:
+  #                    they go into a URL.
+  #   create: false -> existingSecret names a Secret with the keys
+  #                    "username" and "password".
+  auth:
+    create: true
+    existingSecret: ""
+    username: "ckb"
+    password: ""
+    vhost: "scrapper"
+  env: []
 
 # --- Scheduler -----------------------------------------------------------------
 scheduler:

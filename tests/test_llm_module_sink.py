@@ -493,6 +493,22 @@ def test_the_request_carries_the_record_exactly_as_the_core_built_it(
     assert body == expected
 
 
+def test_an_uploaded_document_is_sent_with_an_empty_source_url(
+    fake: FakeLlmModule,
+) -> None:
+    """An uploaded file has no page to cite (core/metadata.py); the contract
+    takes "" rather than refusing the document."""
+    record = replace(
+        _record(), source_url="", source={"page_title": "", "source_url": ""}
+    )
+
+    _sink(fake).upsert_document(record, _chunks())
+
+    body = fake.requests[0].body
+    assert body["source_url"] == ""
+    assert body["source"] == {"page_title": "", "source_url": ""}
+
+
 def test_estonian_text_is_sent_as_utf8_and_never_escaped(fake: FakeLlmModule) -> None:
     _sink(fake).upsert_document(_record(title="Õppetoetus šokk ž"), _chunks())
 

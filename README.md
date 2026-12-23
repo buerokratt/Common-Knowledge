@@ -140,16 +140,40 @@ mounts into the `authentication-layer` container.
 `docker-compose` auto-loads a **root `.env` file** (git-ignored, so it is not in a fresh
 clone — you must create it). It is **required**: the file-processing service instantiates its
 S3 client at import time and **crashes on startup with `ValueError: Invalid endpoint:` if
-`S3_ENDPOINT_URL` is empty or unset**. Create `.env` in the repo root:
+`S3_ENDPOINT_URL` is empty or unset**. Copy `.env.example` to `.env` in the repo root and fill
+in the empty values:
 
 ```env
 # S3 object storage — REQUIRED. The stack runs its own SeaweedFS: it takes its login from
-# these two keys (pick any values) and seaweedfs-init creates the bucket on first start.
+# these two keys (choose your own secret) and seaweedfs-init creates the bucket on first start.
 AWS_ACCESS_KEY_ID=ckb-local
-AWS_SECRET_ACCESS_KEY=ckb-local-secret
+AWS_SECRET_ACCESS_KEY=
 AWS_REGION=us-east-1
 S3_BUCKET_NAME=ckb-storage
 S3_ENDPOINT_URL=http://localhost:8334
+# The stack's SeaweedFS accepts connections from this host only. If S3_ENDPOINT_URL uses this
+# host's address, so that file-processing and remote browsers can reach it, also set:
+# SEAWEEDFS_BIND=0.0.0.0
+
+# Passwords for the databases and RabbitMQ — REQUIRED, compose refuses to start without them.
+# Choose your own. Use letters and digits only: RabbitMQ's goes into a URL. A database keeps
+# the password it was first created with, so for an existing ./data or ./tim-db give that one.
+# An existing ./tim-db was also created with "trust" auth and still accepts any password:
+# delete ./tim-db (TIM recreates it on start).
+CKB_DB_PASSWORD=
+TIM_DB_PASSWORD=
+# At least 6 characters.
+TIM_KEYSTORE_PASSWORD=
+RABBITMQ_USER=ckb
+RABBITMQ_PASSWORD=
+
+# The chatbot's users database (`byk`), read by resql-users. Without them the rest of the stack
+# starts, but resql-users does not (nor login or the content-external gate, which read through
+# it). Ask the team for the values; never commit them. The URL looks like
+# jdbc:postgresql://<host>:<port>/byk?sslmode=require
+USERS_DB_URL=
+USERS_DB_USER=
+USERS_DB_PASSWORD=
 
 # Optional file-processing tunables (compose supplies these defaults if omitted):
 # AUTO_CLEANUP_COMPLETED_TASKS=true
@@ -502,7 +526,7 @@ uv run pyright cleaning # check just one service
 
 #### Tests — Pytest
 
-Pinned to `pytest==8.3.5` (with `pytest-cov`, `pytest-timeout`). Config in `pytest.ini`:
+Pinned to `pytest==9.0.3` (with `pytest-cov`, `pytest-timeout`). Config in `pytest.ini`:
 
 - `testpaths = tests` — all test files live under `tests/` at the repo root.
 - `pythonpath = cleaning` — so `from worker.tasks import …` in `tests/test_tasks.py` resolves (`worker/` lives at `cleaning/worker/`). This replaces the older `PYTHONPATH=cleaning` env-var workaround.

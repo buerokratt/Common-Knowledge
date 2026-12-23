@@ -23,17 +23,25 @@ spec:
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: tim-postgres-secret
+                  name: {{ include "ckb.timPostgresql.secretName" . }}
                   key: POSTGRES_PASSWORD
             - name: "OAUTH2_CLIENT_SECRET"
               valueFrom:
                 secretKeyRef:
-                  name: "tim-env-secret"
+                  name: {{ include "ckb.tim.secretName" . | quote }}
                   key: "oauth2_client_secret"
             - name: "KEY_STORE_PASSWORD"
               valueFrom:
                 secretKeyRef:
-                  name: "tim-env-secret"
+                  name: {{ include "ckb.tim.secretName" . | quote }}
+                  key: "jwt_integration_key_store_password"
+            # The image makes its keystore at startup with KEY_PASS (default
+            # "defaultpassword") and TIM opens it with KEY_STORE_PASSWORD, so
+            # both come from the same key.
+            - name: "KEY_PASS"
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ckb.tim.secretName" . | quote }}
                   key: "jwt_integration_key_store_password"
           volumeMounts:
             - name: application-properties

@@ -247,6 +247,15 @@ AZURE_SEARCH_ENDPOINT line to set.
 
 {{- define "ckb.ruuterInternal.constantsIni" -}}
 {{- $ini := .Files.Get "constants.ini" -}}
+{{- /* constants.ini is copied into ConfigMaps as it is, comments included. So
+  every line that mentions CENTOPS_API (a comment, an escaped or split key,
+  any separator) must be the empty assignment itself. The line is not
+  printed: it may hold the secret. */}}
+{{- range regexSplit "\r\n|\r|\n" $ini -1 -}}
+{{- if and (contains "CENTOPS_API" .) (not (regexMatch "^CENTOPS_API_(KEY|SECRET)=[ \t]*$" .)) -}}
+{{- fail "constants.ini must keep CENTOPS_API_KEY and CENTOPS_API_SECRET empty (exactly \"CENTOPS_API_KEY=\" and \"CENTOPS_API_SECRET=\", no other line mentioning them): it is copied into ConfigMaps. Give them as ruuterInternal.centops instead" -}}
+{{- end -}}
+{{- end -}}
 {{- $domain := .Values.ruuterInternal.chatbotWidgetDomainId | default "" | trim -}}
 {{- if $domain -}}
 {{- if not (regexMatch "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$" $domain) -}}
@@ -259,4 +268,130 @@ AZURE_SEARCH_ENDPOINT line to set.
 {{- $ini = regexReplaceAll $line $ini (printf "BUROKRATT_CHATBOT_WIDGET_DOMAIN_ID=%s" (lower $domain)) -}}
 {{- end -}}
 {{- $ini -}}
+{{- end -}}
+
+{{/*
+Secrets. The chart ships no usable passwords: each Secret is either made by
+the chart from a value you must give (--set-string or a values file kept out
+of git), or is an existing Secret you name. Rendering fails if neither is
+given. The *-secret.yaml templates pass values through toString because
+--set reads a digits-only value as a number.
+*/}}
+
+{{/*
+"?sslmode=<mode>" for a JDBC URL, or nothing when mode is empty (pgjdbc's
+default, prefer, which falls back to plain text).
+*/}}
+{{- define "ckb.jdbcSslParam" -}}
+{{- if . -}}
+{{- if not (has . (list "disable" "allow" "prefer" "require" "verify-ca" "verify-full")) -}}
+{{- fail (printf "sslMode must be one of disable, allow, prefer, require, verify-ca, verify-full; got %q" .) -}}
+{{- end -}}
+?sslmode={{ . }}
+{{- end -}}
+{{- end -}}
+
+{{/* CKB database: Secret with the key "password". */}}
+{{- define "ckb.database.secretName" -}}
+{{- if .Values.database.secret.create -}}
+{{ .Release.Name }}-db-secret
+{{- else -}}
+{{ required "database.secret.existingSecret is required when database.secret.create is false" .Values.database.secret.existingSecret }}
+{{- end -}}
+{{- end -}}
+
+{{/* TIM database: Secret with the key "POSTGRES_PASSWORD". */}}
+{{- define "ckb.timPostgresql.secretName" -}}
+{{ required "timPostgresql.secret.name is required" .Values.timPostgresql.secret.name }}
+{{- end -}}
+
+{{/* TIM: Secret with the keys "oauth2_client_secret" and "jwt_integration_key_store_password". */}}
+{{- define "ckb.tim.secretName" -}}
+{{ required "tim.secret.name is required" .Values.tim.secret.name }}
+{{- end -}}
+
+{{/*
+CentOps: Secret with the keys "api_key" and "api_secret", or empty when the
+sync is not configured.
+*/}}
+{{- define "ckb.centops.secretName" -}}
+{{- with .Values.ruuterInternal.centops -}}
+{{- if .existingSecret -}}
+{{ .existingSecret }}
+{{- else if or .apiKey .apiSecret -}}
+{{ $.Release.Name }}-centops-secret
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* OpenSearch logins: Secret with the keys "admin-password" and "search-service-password". */}}
+{{- define "ckb.opensearch.authSecretName" -}}
+{{ .Values.opensearch.security.existingSecret | default (printf "%s-opensearch-auth" .Release.Name) }}
+{{- end -}}
+
+{{/* OpenSearch certificates: Secret with ca.crt, node.crt, node.key, admin.crt and admin.key. */}}
+{{- define "ckb.opensearch.tlsSecretName" -}}
+{{ .Values.opensearch.tls.existingSecret | default (printf "%s-opensearch-tls" .Release.Name) }}
+{{- end -}}
+
+{{/*
+What OpenSearch's certificates must match: the Service name, the namespace
+and both DNs, or the existing Secret's name. The chart makes its own
+certificates anew, and restarts OpenSearch and search-service, when it changes.
+*/}}
+{{- define "ckb.opensearch.certInputs" -}}
+{{ .Values.opensearch.nameOverride | default "opensearch-node" }}|{{ .Release.Namespace }}|{{ .Values.opensearch.tls.nodeDn }}|{{ .Values.opensearch.tls.adminDn }}|{{ .Values.opensearch.tls.existingSecret }}
+{{- end -}}
+
+{{/*
+Pod annotation that restarts OpenSearch and search-service when their
+certificates change: the inputs above, plus the CA and node certificate the
+Secret holds now, so a rotated existing Secret counts too. Rendering without
+access to the cluster sees only the inputs.
+*/}}
+{{- define "ckb.opensearch.certChecksum" -}}
+{{- $secret := lookup "v1" "Secret" .Release.Namespace (include "ckb.opensearch.tlsSecretName" .) -}}
+{{- $data := dict -}}
+{{- if $secret -}}
+{{- $data = $secret.data | default dict -}}
+{{- end -}}
+{{- printf "%s|%s|%s" (include "ckb.opensearch.certInputs" .) (get $data "ca.crt") (get $data "node.crt") | sha256sum -}}
+{{- end -}}
+
+{{/* RabbitMQ: Secret with the keys "username" and "password". */}}
+{{- define "ckb.rabbitmq.secretName" -}}
+{{- if .Values.rabbitmq.auth.create -}}
+{{ .Release.Name }}-rabbitmq-secret
+{{- else -}}
+{{ required "rabbitmq.auth.existingSecret is required when rabbitmq.auth.create is false" .Values.rabbitmq.auth.existingSecret }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Broker env for a scrapper container: (dict "root" $ "component" "scrapperServer").
+Kubernetes fills $(RABBITMQ_USER) and $(RABBITMQ_PASSWORD) in BROKER_URL, so the
+password is not in the pod spec. The component's own env may not set these
+names: Kubernetes keeps the last duplicate, which would override them.
+*/}}
+{{- define "ckb.scrapper.brokerEnv" -}}
+{{- $component := .component -}}
+{{- with .root -}}
+{{- range (index .Values $component).env }}
+{{- if has .name (list "BROKER_URL" "RABBITMQ_USER" "RABBITMQ_PASSWORD") }}
+{{- fail (printf "%s.env must not set %s: the chart builds the broker login from rabbitmq.auth" $component .name) }}
+{{- end }}
+{{- end -}}
+- name: RABBITMQ_USER
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "ckb.rabbitmq.secretName" . }}
+      key: username
+- name: RABBITMQ_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "ckb.rabbitmq.secretName" . }}
+      key: password
+- name: BROKER_URL
+  value: "pyamqp://$(RABBITMQ_USER):$(RABBITMQ_PASSWORD)@{{ .Values.rabbitmq.nameOverride }}:{{ .Values.rabbitmq.service.amqpPort }}/{{ .Values.rabbitmq.auth.vhost }}"
+{{- end -}}
 {{- end -}}

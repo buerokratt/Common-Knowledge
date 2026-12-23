@@ -34,6 +34,23 @@ import { Icon, Track, Button } from 'components';
 import Filter from './Filter';
 import './DataTable.scss';
 
+const PAGE_SIZE_OPTIONS = [10, 20, 30, 40, 50];
+
+// Reads the `page` (1-based) and `pageSize` URL params that this table writes,
+// so a server-side table keeps its page and page size across a refresh.
+export const getPaginationFromSearchParams = (
+  searchParams: URLSearchParams
+): PaginationState => {
+  const page = Number(searchParams.get('page'));
+  const pageSize = Number(searchParams.get('pageSize'));
+  return {
+    pageIndex: Number.isInteger(page) && page > 0 ? page - 1 : 0,
+    pageSize: PAGE_SIZE_OPTIONS.includes(pageSize)
+      ? pageSize
+      : PAGE_SIZE_OPTIONS[0],
+  };
+};
+
 export type MultiselectAction = {
   label: string;
   onClick: (selectedRows: Row<any>[]) => void;
@@ -461,10 +478,19 @@ const DataTable: FC<DataTableProps> = ({
               id={id}
               value={table.getState().pagination.pageSize}
               onChange={(e) => {
-                table.setPageSize(Number(e.target.value));
+                const pageSize = Number(e.target.value);
+                table.setPagination({ pageIndex: 0, pageSize });
+                setSearchParams(
+                  (params) => {
+                    params.set('page', '1');
+                    params.set('pageSize', String(pageSize));
+                    return params;
+                  },
+                  { replace: true }
+                );
               }}
             >
-              {[10, 20, 30, 40, 50].map((pageSize) => (
+              {PAGE_SIZE_OPTIONS.map((pageSize) => (
                 <option key={pageSize} value={pageSize}>
                   {pageSize}
                 </option>

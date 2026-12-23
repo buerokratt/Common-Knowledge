@@ -1,20 +1,84 @@
 {{- if .Values.opensearch.enabled }}
+{{- $name := .Values.opensearch.nameOverride | default "opensearch-node" }}
+{{- $config := "/usr/share/opensearch/config" }}
+{{- /* OpenSearch splits a list setting given as a string at each comma, so a
+  DN with several parts would become several DNs. */}}
+{{- range (list .Values.opensearch.tls.nodeDn .Values.opensearch.tls.adminDn) }}
+{{- if not (regexMatch "^CN=[^,=]+$" .) }}
+{{- fail (printf "opensearch.tls.nodeDn and adminDn must each be a single CN=<name>; got %q" .) }}
+{{- end }}
+{{- end }}
+{{- /* A values file from before may still carry plugins.security.disabled;
+  the image's DISABLE_* switches would turn the same settings off. */}}
+{{- range .Values.opensearch.env }}
+{{- if or (hasPrefix "plugins.security." .name) (has .name (list "DISABLE_SECURITY_PLUGIN" "DISABLE_INSTALL_DEMO_CONFIG")) }}
+{{- fail (printf "opensearch.env must not set %s: the chart sets the security plugin up" .name) }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ .Values.opensearch.nameOverride | default "opensearch-node" }}
+  name: {{ $name }}
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: {{ .Values.opensearch.nameOverride | default "opensearch-node" }}
+      app: {{ $name }}
   template:
     metadata:
       labels:
-        app: {{ .Values.opensearch.nameOverride | default "opensearch-node" }}
+        app: {{ $name }}
+      annotations:
+        checksum/opensearch-certs: {{ include "ckb.opensearch.certChecksum" . }}
     spec:
+      initContainers:
+        # internal_users.yml with bcrypt hashes of the two passwords, made with
+        # the security plugin's own hash tool so the passwords can come from
+        # any Secret. In memory only.
+        - name: security-users
+          image: "{{ .Values.opensearch.image.repository }}:{{ .Values.opensearch.image.tag }}"
+          imagePullPolicy: {{ .Values.opensearch.image.pullPolicy }}
+          env:
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ckb.opensearch.authSecretName" . }}
+                  key: admin-password
+            - name: SEARCH_SERVICE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ckb.opensearch.authSecretName" . }}
+                  key: search-service-password
+          command:
+            - sh
+            - -c
+            - |
+                set -e
+                HASH=/usr/share/opensearch/plugins/opensearch-security/tools/hash.sh
+                ADMIN_HASH=$($HASH -env ADMIN_PASSWORD | tail -n 1)
+                SEARCH_HASH=$($HASH -env SEARCH_SERVICE_PASSWORD | tail -n 1)
+                # OpenSearch reads this file only once, so never write a
+                # failed hash.sh's output into it.
+                for H in "$ADMIN_HASH" "$SEARCH_HASH"; do
+                  case "$H" in
+                    '$2'*) ;;
+                    *) echo "hash.sh did not return a bcrypt hash: $H" >&2; exit 1 ;;
+                  esac
+                done
+                cat > /security/internal_users.yml <<EOF
+                _meta:
+                  type: "internalusers"
+                  config_version: 2
+                admin:
+                  hash: "$ADMIN_HASH"
+                search-service:
+                  hash: "$SEARCH_HASH"
+                EOF
+          volumeMounts:
+            - name: security-users
+              mountPath: /security
       containers:
-        - name: {{ .Values.opensearch.nameOverride | default "opensearch-node" }}
+        - name: {{ $name }}
           image: "{{ .Values.opensearch.image.repository }}:{{ .Values.opensearch.image.tag }}"
           imagePullPolicy: {{ .Values.opensearch.image.pullPolicy }}
           ports:
@@ -25,15 +89,78 @@ spec:
             - name: {{ .name }}
               value: {{ .value | quote }}
             {{- end }}
+            # The demo setup would add its own certificates and users with
+            # published passwords.
+            - name: DISABLE_INSTALL_DEMO_CONFIG
+              value: "true"
+            # Paths relative to the config directory.
+            - name: plugins.security.ssl.transport.pemcert_filepath
+              value: certs/node.crt
+            - name: plugins.security.ssl.transport.pemkey_filepath
+              value: certs/node.key
+            - name: plugins.security.ssl.transport.pemtrustedcas_filepath
+              value: certs/ca.crt
+            - name: plugins.security.ssl.transport.enforce_hostname_verification
+              value: "false"
+            - name: plugins.security.ssl.http.enabled
+              value: "true"
+            - name: plugins.security.ssl.http.pemcert_filepath
+              value: certs/node.crt
+            - name: plugins.security.ssl.http.pemkey_filepath
+              value: certs/node.key
+            - name: plugins.security.ssl.http.pemtrustedcas_filepath
+              value: certs/ca.crt
+            # Sets security up from the files below when it has not been yet,
+            # including on data from before security was turned on.
+            - name: plugins.security.allow_default_init_securityindex
+              value: "true"
+            - name: plugins.security.authcz.admin_dn
+              value: {{ .Values.opensearch.tls.adminDn | quote }}
+            - name: plugins.security.nodes_dn
+              value: {{ .Values.opensearch.tls.nodeDn | quote }}
+            # admin (all_access) may change passwords through the security
+            # REST API, so no admin certificate is needed for that.
+            - name: plugins.security.restapi.roles_enabled
+              value: all_access
           resources:
             {{- toYaml .Values.opensearch.resources | nindent 12 }}
-          {{- if .Values.opensearch.persistence.enabled }}
           volumeMounts:
+            - name: certs
+              mountPath: {{ $config }}/certs
+              readOnly: true
+            - name: security-users
+              mountPath: {{ $config }}/opensearch-security/internal_users.yml
+              subPath: internal_users.yml
+            - name: security-config
+              mountPath: {{ $config }}/opensearch-security/roles.yml
+              subPath: roles.yml
+            - name: security-config
+              mountPath: {{ $config }}/opensearch-security/roles_mapping.yml
+              subPath: roles_mapping.yml
+          {{- if .Values.opensearch.persistence.enabled }}
             - name: opensearch-data
               mountPath: /usr/share/opensearch/data
           {{- end }}
-      {{- if .Values.opensearch.persistence.enabled }}
       volumes:
+        # Not admin.crt and admin.key: whoever can exec into the pod would
+        # hold a certificate that overrides every security setting.
+        - name: certs
+          secret:
+            secretName: {{ include "ckb.opensearch.tlsSecretName" . }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+              - key: node.crt
+                path: node.crt
+              - key: node.key
+                path: node.key
+        - name: security-users
+          emptyDir:
+            medium: Memory
+        - name: security-config
+          configMap:
+            name: {{ $name }}-security
+      {{- if .Values.opensearch.persistence.enabled }}
         - name: opensearch-data
           persistentVolumeClaim:
             claimName: {{ .Values.opensearch.persistence.existingClaim | default (printf "%s-pvc" .Values.opensearch.nameOverride) }}

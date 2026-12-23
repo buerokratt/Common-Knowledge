@@ -1349,6 +1349,7 @@ class PublishCoordinator:
             raise ValueError(f"document {row.document_id} reached publish unread")
         work = replace(
             work,
+            # An uploaded file's origin is "none": no citation, not a fallback.
             source_url_fallback=sidecar.source_url_origin == "row",
             source_url_mismatch=sidecar.source_url_mismatch,
         )
