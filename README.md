@@ -187,6 +187,20 @@ USERS_DB_PASSWORD=
 # run a `vault` service too, and that name could then reach the wrong Vault (intermittent
 # 403s). Set this only to point CKB at a different Vault:
 # CKB_VAULT_ADDR=http://<other-vault-host>:8200
+
+# Production Vault: TLS and auto-unseal, from vault/config/config.prod.hcl.example (its header
+# lists the steps). Development needs none of these.
+# CKB_VAULT_CONFIG=config.prod.hcl
+# CKB_VAULT_CACERT=/vault/tls/ca.crt
+# CKB_VAULT_TRANSIT_TOKEN=          # only for a transit seal
+# CKB_VAULT_UNSEAL_WAIT=300         # seconds vault-init waits for auto-unseal
+# vault-init revokes Vault's root token after setup and keeps a token that can only hand out
+# the services' AppRole credentials. Each run renews that token, and it expires after 30 days
+# without one. Run vault-init at least daily anyway: the credentials it hands out last 24 h.
+# To change policies, or after that token expired: make a root token
+# (content-external/docs/staging-deployment.md, Step 2), then once
+#   docker compose run --rm -e VAULT_BOOTSTRAP_TOKEN=<root token> vault-init
+# Never put VAULT_BOOTSTRAP_TOKEN in this file: vault-init revokes the token it is given.
 ```
 
 Database connection and inter-service URLs are already wired in `docker-compose.yml` and

@@ -4,7 +4,10 @@ services:
     image: hashicorp/vault:1.21.3
     container_name: vault
     restart: unless-stopped
-    command: ["vault", "server", "-config=/vault/config/config.hcl"]
+    # CKB_VAULT_CONFIG picks the file in vault/config: config.hcl for
+    # development, a config.prod.hcl made from config.prod.hcl.example (TLS,
+    # auto-unseal) for production.
+    command: ["vault", "server", "-config=/vault/config/${CKB_VAULT_CONFIG:-config.hcl}"]
     networks:
       bykstack:
         # bykstack is shared with other Bürokratt stacks, several of which run
@@ -18,16 +21,21 @@ services:
     environment:
       VAULT_ADDR: "http://0.0.0.0:8200"
       VAULT_SKIP_VERIFY_CONFIG_PERMISSIONS: "true"
+      # The transit seal's token, when config.prod.hcl uses one.
+      VAULT_TOKEN: "${CKB_VAULT_TRANSIT_TOKEN:-}"
     cap_add:
       - IPC_LOCK
     volumes:
       - vault-data:/vault/file
       - vault-logs:/vault/logs
-      - ./vault/config/config.hcl:/vault/config/config.hcl:ro
+      - ./vault/config:/vault/config:ro
+      - ./vault/tls:/vault/tls:ro
     expose:
       - "8200"
     healthcheck:
-      test: ["CMD", "sh", "-c", "vault status -address=http://127.0.0.1:8200; test $? -le 2"]
+      # Healthy once the listener answers, sealed (2) or not (0), over HTTP or
+      # HTTPS. Only a check of its own port, so the certificate is not verified.
+      test: ["CMD", "sh", "-c", "for S in http https; do vault status -tls-skip-verify -address=$$S://127.0.0.1:8200 >/dev/null 2>&1; C=$$?; if [ $$C -eq 0 ] || [ $$C -eq 2 ]; then exit 0; fi; done; exit 1"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -53,6 +61,7 @@ services:
       # is up.
       - vault-agent-content-token:/agent/content-out
       - ./vault/init.sh:/vault/init.sh:ro
+      - ./vault/tls:/vault/tls:ro
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
@@ -63,6 +72,13 @@ services:
         su vault -s /bin/sh /vault/init.sh
     environment:
       VAULT_ADDR: "${CKB_VAULT_ADDR:-http://ckb-vault:8200}"
+      # CA of a Vault with TLS, e.g. /vault/tls/ca.crt. Empty: plain HTTP.
+      VAULT_CACERT: "${CKB_VAULT_CACERT:-}"
+      # Once, to recover after vault-init's token is lost or expired: a root
+      # token from `vault operator generate-root`. vault-init revokes it.
+      VAULT_BOOTSTRAP_TOKEN: "${VAULT_BOOTSTRAP_TOKEN:-}"
+      # Seconds to wait for auto-unseal, whose seal may still be starting.
+      VAULT_UNSEAL_WAIT: "${CKB_VAULT_UNSEAL_WAIT:-300}"
     depends_on:
       vault:
         condition: service_healthy
@@ -81,9 +97,11 @@ services:
       - vault-agent-creds:/agent/credentials:ro
       - vault-agent-token:/agent/out
       - ./vault/agents/cleaner/agent.hcl:/vault/agent-cleaner.hcl:ro
+      - ./vault/tls:/vault/tls:ro
     command: ["vault", "agent", "-config=/vault/agent-cleaner.hcl", "-log-level=info"]
     environment:
       VAULT_ADDR: "${CKB_VAULT_ADDR:-http://ckb-vault:8200}"
+      VAULT_CACERT: "${CKB_VAULT_CACERT:-}"
     cap_add:
       - IPC_LOCK
     healthcheck:
@@ -114,9 +132,11 @@ services:
       - vault-agent-creds:/agent/credentials:ro
       - vault-agent-content-token:/agent/out
       - ./vault/agents/content/agent.hcl:/vault/agent-content.hcl:ro
+      - ./vault/tls:/vault/tls:ro
     command: ["vault", "agent", "-config=/vault/agent-content.hcl", "-log-level=info"]
     environment:
       VAULT_ADDR: "${CKB_VAULT_ADDR:-http://ckb-vault:8200}"
+      VAULT_CACERT: "${CKB_VAULT_CACERT:-}"
     cap_add:
       - IPC_LOCK
     healthcheck:
@@ -537,9 +557,11 @@ services:
       - ./scrapped-data:/scrapped-data
       - vault-agent-token:/agent/out:ro
       - ./constants.ini:/app/constants.ini:ro
+      - ./vault/tls:/vault/tls:ro
     environment:
       # Overrides CKB_VAULT in constants.ini; see the vault service's alias.
       - CKB_VAULT=${CKB_VAULT_ADDR:-http://ckb-vault:8200}
+      - VAULT_CACERT=${CKB_VAULT_CACERT:-}
       - VAULT_TOKEN_PATH=/agent/out/token
       - VAULT_SECRET_PATH=llm/connections/azure_openai/cleaner
     networks:
@@ -573,6 +595,7 @@ services:
       # credential-unavailable, which F19 turns into an aborted run, rather
       # than this service refusing to start.
       - vault-agent-content-token:/agent/out:ro
+      - ./vault/tls:/vault/tls:ro
     environment:
       # Required, with no default in the code: a fallback would let a
       # deployment that forgot this write the run lock and the deletion
@@ -681,6 +704,7 @@ services:
       # service's own agent token. Unused while the backend is s3.
       # Overrides CKB_VAULT in constants.ini; see the vault service's alias.
       - CKB_VAULT=${CKB_VAULT_ADDR:-http://ckb-vault:8200}
+      - VAULT_CACERT=${CKB_VAULT_CACERT:-}
       - VAULT_TOKEN_PATH=/agent/out/token
       - VAULT_SECRET_PATH=blob/connections/azure_blob/content
       # The Azure AI Search indexer trigger: off while empty. Staging sets, in

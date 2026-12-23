@@ -170,11 +170,30 @@ The Azure credential lives only in Vault, at the KV v2 path
 token that a Vault Agent keeps fresh, so a rotated credential is used at the
 next run with no restart.
 
-Steps 2.1–2.3 assume CKB runs its own Vault and you hold its root token. If
-staging uses the platform team's **shared central Vault** instead, the secret's
-format (2.1) is the same, but who writes it, the policy and the login are
-different: follow [2.4](#24-variant--the-shared-central-vault-helm) in place of
-2.2 and 2.3.
+Steps 2.1–2.3 assume CKB runs its own Vault. If staging uses the platform
+team's **shared central Vault** instead, the secret's format (2.1) is the same,
+but who writes it, the policy and the login are different: follow
+[2.4](#24-variant--the-shared-central-vault-helm) in place of 2.2 and 2.3.
+
+**A root token for CKB's own Vault.** `vault-init` revokes the root token
+after the first setup, so make a short-lived one when you need to write a
+secret, and revoke it when you are done. Generating one takes three of the
+unseal keys (`keys_base64` in `unseal-keys.json` on the `vault-init-data`
+volume) or, with auto-unseal, three of the recovery keys you stored away:
+
+```bash
+# With config.prod.hcl (TLS) add to each command, after exec:
+#   -e VAULT_ADDR=https://ckb-vault:8200 -e VAULT_CACERT=/vault/tls/ca.crt
+docker compose exec vault vault operator generate-root -init
+#   prints the OTP and the nonce
+docker compose exec vault vault operator generate-root -nonce=<nonce> <key>
+#   once per key; the third prints the encoded token
+docker compose exec vault vault operator generate-root -decode=<encoded token> -otp=<OTP>
+#   prints the root token
+
+# When done:
+docker compose exec -e VAULT_TOKEN=<root token> vault vault token revoke -self
+```
 
 ### 2.1 Write the secret
 
@@ -191,7 +210,7 @@ another form:
 string; a SAS goes in `sas_token`, never on the URL.
 
 ```bash
-# Compose: the root token is in unseal-keys.json on the vault-init-data volume
+# <token>: a root token, made as described at the top of Step 2
 docker compose exec -e VAULT_TOKEN=<token> vault \
   vault kv put secret/blob/connections/azure_blob/content \
     account_url=https://<account>.blob.core.windows.net \
@@ -206,9 +225,10 @@ for holding two forms.
 ### 2.2 Policy
 
 `content-external-policy` grants read on that path. On Compose,
-[`vault/init.sh`](../../vault/init.sh) creates it on every `vault-init` run. On
-Helm, if the cluster uses a different Vault, create it there with the same
-rules (`vault/init.sh` lines 221–228):
+[`vault/init.sh`](../../vault/init.sh) creates it on the first setup, and
+again on any run given a root token (`VAULT_BOOTSTRAP_TOKEN`, see `.env.example`).
+On Helm, if the cluster uses a different Vault, create it there with the same
+rules (`vault_put_policy "content-external-policy"` in `vault/init.sh`):
 
 ```hcl
 path "secret/data/content-external/*" { capabilities = ["read"] }
