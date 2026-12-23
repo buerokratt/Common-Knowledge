@@ -2,7 +2,7 @@ declaration:
   call: declare
   version: 0.1
   description: "Decription placeholder for 'Tara-Login'"
-  method: post
+  method: get
   accepts: json
   returns: json
   namespace: ckb-tara
@@ -12,6 +12,17 @@ declaration:
         type: string
         description: "Cookie field"
 
+get_old_user:
+  call: http.post
+  args:
+    url: "[#CKB_TIM]/jwt/custom-jwt-userinfo"
+    contentType: plaintext
+    headers:
+      cookie: ${incoming.headers.cookie}
+    plaintext:
+      "customJwtCookie"
+  result: oldLogin
+
 get_tara_user_info:
   call: http.get
   args:
@@ -19,17 +30,26 @@ get_tara_user_info:
    contentType: plaintext
    headers:
     cookie: ${incoming.headers.cookie}
-   plaintext: 
+   plaintext:
       "JWTTOKEN"
   result: tara_info
+  next: get_session_length
+
+get_session_length:
+  call: http.get
+  args:
+    url: "[#CKB_USERS_RESQL]/config/get_configuration"
+    query:
+      key: "session_length"
+  result: session_result
   next: getUser
 
 getUser:
   call: http.post
   args:
-    url: "[#CKB_RESQL_USERS]/get-user-by-id-code"
+    url: "[#CKB_USERS_RESQL]/get_user_with_roles_by_id_code"
     body:
-      idCode: ${tara_info.response.body.personalCode}
+      userIdCode: ${tara_info.response.body.personalCode}
   result: user_info
   next: checkIfUserExists
 
@@ -42,16 +62,24 @@ checkIfUserExists:
 assignUser:
   assign:
     user: ${user_info.response.body[0]}
-  next: get_session_length
 
-get_session_length:
+checkIfNewLogin:
+  switch:
+    - condition: ${oldLogin.response.body != null && oldLogin.response.body.idCode !== user.idCode}
+      next: logOutOldUser
+  next: generate_cookie
+
+logOutOldUser:
   call: http.post
   args:
-    url: "[#CKB_RESQL_USERS]/get-configuration"
+    url: "[#CKB_USERS_RESQL]/set_customer_support_status"
     body:
-      key: "session_length"
-  result: session_result
-  next: generate_cookie
+      active: ${false}
+      userIdCode: ${oldLogin.response.body.idCode}
+      status: ${"offline"}
+      statusComment: ${""}
+      created: ${new Date().toISOString()}
+  result: res
 
 generate_cookie:
   call: http.post
@@ -66,6 +94,8 @@ generate_cookie:
         "displayName": "${user.displayName}",
         "firstName": "${user.firstName}",
         "lastName": "${user.lastName}",
+        "csaEmail": "${user.csaEmail}",
+        "csaTitle": "${user.csaTitle}",
         "authorities": "${user.authorities}",
         "authMethod": "${tara_info.response.body.authMethod}",
         "fullName": "${tara_info.response.body.fullName}"
@@ -81,14 +111,28 @@ assign_cookie:
       Secure: true
       HttpOnly: true
       SameSite: "[#COOKIE_SAME_SITE]"
-  next: return_value    
+  next: setCustomerSupportAgentAway
+
+setCustomerSupportAgentAway:
+  call: http.post
+  args:
+    url: "[#CKB_USERS_RESQL]/set_customer_support_status"
+    body:
+      active: false
+      userIdCode: ${tara_info.response.body.personalCode}
+      created: ${new Date().toISOString()}
+      status: "offline"
+      statusComment: ""
+  result: setCustomerSupportAgentAwayResult
+  next: return_value
 
 return_value:
   headers:
     Set-Cookie: ${setCookie}
   return: ${cookie_result.response.body.token}
-  next: end 
+  next: end
 
 return_not_exists:
   return: "User does not exist"
+  status: 401
   next: end

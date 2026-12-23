@@ -20,12 +20,23 @@ const config = {
 
 console.log("📋 Configuration:", config);
 
-// Initialize OpenSearch client
-const opensearch = new Client({
+// Initialize OpenSearch client. The login and CA are optional: a local
+// OpenSearch without the security plugin needs neither.
+const clientOptions = {
   node: config.opensearch.node,
   requestTimeout: 30000,
   pingTimeout: 10000,
-});
+};
+if (process.env.OPENSEARCH_USERNAME) {
+  clientOptions.auth = {
+    username: process.env.OPENSEARCH_USERNAME,
+    password: process.env.OPENSEARCH_PASSWORD || "",
+  };
+}
+if (process.env.OPENSEARCH_CA_CERT) {
+  clientOptions.ssl = { ca: fs.readFileSync(process.env.OPENSEARCH_CA_CERT) };
+}
+const opensearch = new Client(clientOptions);
 
 // Test OpenSearch connection
 async function testConnection() {

@@ -1,0 +1,33 @@
+{{- if .Values.opensearch.enabled }}
+# The security plugin's roles. internal_users.yml is made at pod start from
+# the auth Secret (opensearch-deployment.yaml), so no password hash is here.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.opensearch.nameOverride | default "opensearch-node" }}-security
+data:
+  roles.yml: |
+    _meta:
+      type: "roles"
+      config_version: 2
+    ckb_search_service:
+      cluster_permissions:
+        - "cluster_monitor"
+        - "cluster_composite_ops"
+      index_permissions:
+        - index_patterns:
+            - "source_*"
+          allowed_actions:
+            - "indices_all"
+  roles_mapping.yml: |
+    _meta:
+      type: "rolesmapping"
+      config_version: 2
+    all_access:
+      reserved: false
+      users:
+        - "admin"
+    ckb_search_service:
+      users:
+        - "search-service"
+{{- end }}

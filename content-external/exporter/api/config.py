@@ -229,6 +229,7 @@ def _read_vault_kv_secret(
             headers={"X-Vault-Token": agent_token},
             timeout=_VAULT_TIMEOUT,
             allow_redirects=False,
+            verify=settings.vault_cacert or True,
         )
         response.raise_for_status()
         return response
@@ -252,6 +253,12 @@ def _read_vault_kv_secret(
     except requests.RequestException as exc:
         raise CredentialUnavailableError(
             f"Vault read of {path} failed ({type(exc).__name__}); is Vault up?"
+        ) from None
+    except OSError as exc:
+        # requests raises a plain OSError for a CA bundle it cannot read.
+        raise CredentialUnavailableError(
+            f"Vault read of {path} failed ({type(exc).__name__}); "
+            "does CKB_VAULT_CACERT name a readable CA file?"
         ) from None
     except (KeyError, TypeError, ValueError):
         raise CredentialUnavailableError(
@@ -627,6 +634,9 @@ class Settings(BaseSettings):
     vault_token_path: str = "/agent/out/token"
     vault_secret_path: str = ""
     azure_storage_container: str = ""
+    # CA file for a Vault with TLS (VAULT_CACERT, as the Vault agents read it).
+    # Empty: the system's CA store.
+    vault_cacert: str = ""
 
     # --- the Azure AI Search indexer ---------------------------------------
     # Set, a run that changed the Azure container asks the indexer over it to
@@ -1195,11 +1205,27 @@ def get_vault_secrets(settings: Settings) -> AzureBlobSecrets:
             f"{settings.ckb_vault.rstrip('/')}/v1/secret/data/{path}",
             headers={"X-Vault-Token": token},
             timeout=_VAULT_TIMEOUT_SECONDS,
+            verify=settings.vault_cacert or True,
         )
     except (requests.ConnectionError, requests.Timeout) as exc:
         raise StoreError(
             sanitize_sensitive_text(f"Vault request for {path} failed: {exc}")
         ) from exc
+    except requests.RequestException as exc:
+        # A broken response (e.g. ChunkedEncodingError) may pass on a retry;
+        # a malformed URL (the ValueError subclasses) will not.
+        raise StoreError(
+            sanitize_sensitive_text(f"Vault request for {path} failed: {exc}"),
+            permanent=isinstance(exc, ValueError),
+        ) from exc
+    except OSError as exc:
+        # requests raises a plain OSError for a CA bundle it cannot read.
+        raise ConfigurationError(
+            sanitize_sensitive_text(
+                f"Vault request for {path} could not be made ({exc}): "
+                "check CKB_VAULT and CKB_VAULT_CACERT"
+            )
+        ) from None
 
     status = response.status_code
     if status in (403, 404):

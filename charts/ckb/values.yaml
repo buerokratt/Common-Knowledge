@@ -390,7 +390,7 @@ gui:
       value: http://localhost:8086/ckb
     # Back-office login page; the GUI redirects here when the session is missing or expired (401).
     - name: REACT_APP_CUSTOMER_SERVICE_LOGIN
-      value: http://localhost:3004/et/dev-auth
+      value: http://localhost:3004/et/login
     - name: REACT_APP_CSP
       value: "upgrade-insecure-requests; default-src 'self'; font-src 'self' data:; img-src * data:; script-src 'self' 'unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; connect-src 'self' http://localhost:8086 http://localhost:8085 http://localhost:4040 https://admin.dev.buerokratt.ee/chat/menu.json https://*.s3.amazonaws.com;"
     - name: DEBUG_ENABLED
@@ -452,7 +452,7 @@ opensearch:
   nameOverride: opensearch-node
   image:
     repository: opensearchproject/opensearch
-    tag: "2.11.1"
+    tag: "2.19.4"
     pullPolicy: IfNotPresent
   service:
     annotations: {}
@@ -470,10 +470,33 @@ opensearch:
       value: "true"
     - name: OPENSEARCH_JAVA_OPTS
       value: "-Xms1g -Xmx1g"
-    - name: plugins.security.disabled
-      value: "true"
     - name: node.max_local_storage_nodes
       value: '2'
+  # The security plugin: TLS and a login for every request. Two users: admin,
+  # for operators, and search-service, limited to its source_* indices.
+  #   existingSecret: a Secret with the keys "admin-password" and
+  #   "search-service-password". Otherwise the chart makes
+  #   <release>-opensearch-auth from the two passwords below (--set-string).
+  # OpenSearch reads the users only when it first sets up security. To change
+  # a password later, see content-external/docs/staging-deployment.md.
+  security:
+    existingSecret: ""
+    adminPassword: ""
+    searchServicePassword: ""
+  # Certificates for TLS between nodes and for HTTPS.
+  #   existingSecret: a Secret with the keys ca.crt, node.crt, node.key,
+  #   admin.crt and admin.key (PEM, keys in PKCS#1 or PKCS#8). node.crt must
+  #   be valid for the Service name, admin.crt's subject is adminDn and
+  #   node.crt's is nodeDn, each a single CN=<name> (OpenSearch would split a
+  #   DN with commas). Otherwise the chart makes <release>-opensearch-tls
+  #   once, with its own CA, and keeps it on upgrades unless the Service
+  #   name, namespace or a DN changes. Keeping it needs
+  #   cluster access while rendering: Argo CD renders without it and would
+  #   make new certificates on every sync, so there set existingSecret.
+  tls:
+    existingSecret: ""
+    adminDn: "CN=opensearch-admin"
+    nodeDn: "CN=opensearch-node"
   persistence:
     enabled: true
     size: 5Gi
@@ -488,15 +511,23 @@ searchService:
   nameOverride: search-service
   image:
     repository: ghcr.io/buerokratt/common-knowledge
+    # Built before search-service could log in to OpenSearch, which this
+    # chart's OpenSearch now requires: with it every search fails (401).
+    # Build an image from this version first and set its tag here.
+    # .github/workflows/build-search.yml builds one, tagged
+    # search-<RELEASE>-<VERSION>.<BUILD>.<FIX> from .env.search, when a change
+    # to .env.search is pushed to v2.0.0.
     tag: search-service-dev-1-1-1
     pullPolicy: IfNotPresent
   service:
     type: ClusterIP
     port: 3000
     externalPort: 3009
+  # OPENSEARCH_URL and its login come from the chart's OpenSearch (see
+  # search-service-deployment.yaml). With opensearch.enabled=false, set
+  # OPENSEARCH_URL, OPENSEARCH_USERNAME, OPENSEARCH_PASSWORD and
+  # OPENSEARCH_CA_CERT here instead.
   env:
-    - name: OPENSEARCH_URL
-      value: "http://opensearch-node:9200"
     - name: DATA_PATH
       value: "/app/data"
     - name: PORT

@@ -170,11 +170,30 @@ The Azure credential lives only in Vault, at the KV v2 path
 token that a Vault Agent keeps fresh, so a rotated credential is used at the
 next run with no restart.
 
-Steps 2.1–2.3 assume CKB runs its own Vault and you hold its root token. If
-staging uses the platform team's **shared central Vault** instead, the secret's
-format (2.1) is the same, but who writes it, the policy and the login are
-different: follow [2.4](#24-variant--the-shared-central-vault-helm) in place of
-2.2 and 2.3.
+Steps 2.1–2.3 assume CKB runs its own Vault. If staging uses the platform
+team's **shared central Vault** instead, the secret's format (2.1) is the same,
+but who writes it, the policy and the login are different: follow
+[2.4](#24-variant--the-shared-central-vault-helm) in place of 2.2 and 2.3.
+
+**A root token for CKB's own Vault.** `vault-init` revokes the root token
+after the first setup, so make a short-lived one when you need to write a
+secret, and revoke it when you are done. Generating one takes three of the
+unseal keys (`keys_base64` in `unseal-keys.json` on the `vault-init-data`
+volume) or, with auto-unseal, three of the recovery keys you stored away:
+
+```bash
+# With config.prod.hcl (TLS) add to each command, after exec:
+#   -e VAULT_ADDR=https://ckb-vault:8200 -e VAULT_CACERT=/vault/tls/ca.crt
+docker compose exec vault vault operator generate-root -init
+#   prints the OTP and the nonce
+docker compose exec vault vault operator generate-root -nonce=<nonce> <key>
+#   once per key; the third prints the encoded token
+docker compose exec vault vault operator generate-root -decode=<encoded token> -otp=<OTP>
+#   prints the root token
+
+# When done:
+docker compose exec -e VAULT_TOKEN=<root token> vault vault token revoke -self
+```
 
 ### 2.1 Write the secret
 
@@ -191,7 +210,7 @@ another form:
 string; a SAS goes in `sas_token`, never on the URL.
 
 ```bash
-# Compose: the root token is in unseal-keys.json on the vault-init-data volume
+# <token>: a root token, made as described at the top of Step 2
 docker compose exec -e VAULT_TOKEN=<token> vault \
   vault kv put secret/blob/connections/azure_blob/content \
     account_url=https://<account>.blob.core.windows.net \
@@ -206,9 +225,10 @@ for holding two forms.
 ### 2.2 Policy
 
 `content-external-policy` grants read on that path. On Compose,
-[`vault/init.sh`](../../vault/init.sh) creates it on every `vault-init` run. On
-Helm, if the cluster uses a different Vault, create it there with the same
-rules (`vault/init.sh` lines 221–228):
+[`vault/init.sh`](../../vault/init.sh) creates it on the first setup, and
+again on any run given a root token (`VAULT_BOOTSTRAP_TOKEN`, see `.env.example`).
+On Helm, if the cluster uses a different Vault, create it there with the same
+rules (`vault_put_policy "content-external-policy"` in `vault/init.sh`):
 
 ```hcl
 path "secret/data/content-external/*" { capabilities = ["read"] }
@@ -628,6 +648,7 @@ also refuses the search trigger without `azure_blob` or without an `https://`
      | `timPostgresql.secret.keys.POSTGRES_PASSWORD` | `timPostgresql.secret.create=false`, `timPostgresql.secret.name=<name>` (key `POSTGRES_PASSWORD`) |
      | `tim.config.jwt_keystore_password` (6+ characters), `tim.config.oauth2_client_secret` | `tim.secret.create=false`, `tim.secret.name=<name>` (keys `jwt_integration_key_store_password`, `oauth2_client_secret`) |
      | `rabbitmq.auth.password` (letters and digits only; user `rabbitmq.auth.username`, default `ckb`) | `rabbitmq.auth.create=false`, `rabbitmq.auth.existingSecret=<name>` (keys `username`, `password`) |
+     | `opensearch.security.adminPassword`, `opensearch.security.searchServicePassword` | `opensearch.security.existingSecret=<name>` (keys `admin-password`, `search-service-password`) |
      | Optional: `ruuterInternal.centops.apiKey`, `ruuterInternal.centops.apiSecret` (with `centops.url`, `centops.clientId`) | `ruuterInternal.centops.existingSecret=<name>` (keys `api_key`, `api_secret`) |
 
      A value with a backslash must come from a values file or an existing
@@ -657,6 +678,47 @@ also refuses the search trigger without `azure_blob` or without an `https://`
 
      Leave `local ... trust` lines as they are: they only allow logins
      from inside the container.
+   - OpenSearch now runs with its security plugin: HTTPS and a login for
+     every request. On the first start with this chart it sets security up
+     by itself, also on existing data. The chart makes its CA and
+     certificates once (`<release>-opensearch-tls`) and keeps them; or give
+     your own with `opensearch.tls.existingSecret`. Set it when deploying
+     with Argo CD: it renders without access to the cluster, so the chart
+     cannot see its existing certificates and would make new ones on every
+     sync. search-service needs an
+     image built from this version: older images send no login, and every
+     search fails with 401.
+   - OpenSearch reads its users only when it first sets security up, so a
+     changed password Secret alone changes nothing. Change the password in
+     OpenSearch first, then in the Secret, then restart search-service:
+
+     ```bash
+     kubectl -n <namespace> exec deploy/opensearch-node -- curl -s \
+       --cacert config/certs/ca.crt -u 'admin:<admin password>' \
+       -X PUT -H 'Content-Type: application/json' \
+       https://localhost:9200/_plugins/_security/api/internalusers/search-service \
+       -d '{"password":"<new password>"}'
+     ```
+
+     The same call with `internalusers/admin` (and `"backend_roles":[]`)
+     changes admin's. If the admin password is lost: the admin certificate
+     is not mounted in the pod, and it overrides every security setting, so
+     handle it in a private temporary directory:
+
+     ```bash
+     D=$(umask 077 && mktemp -d) && cd "$D"
+     kubectl -n <namespace> get secret <release>-opensearch-tls -o jsonpath='{.data.admin\.crt}' | base64 -d > admin.crt
+     kubectl -n <namespace> get secret <release>-opensearch-tls -o jsonpath='{.data.admin\.key}' | base64 -d \
+       | openssl pkcs8 -topk8 -nocrypt -out admin-pkcs8.key
+     POD=$(kubectl -n <namespace> get pod -l app=opensearch-node -o name | cut -d/ -f2)
+     kubectl -n <namespace> cp admin.crt "$POD:/tmp/admin.crt"
+     kubectl -n <namespace> cp admin-pkcs8.key "$POD:/tmp/admin-pkcs8.key"
+     ```
+
+     In the pod, load a new `internal_users.yml` with
+     `plugins/opensearch-security/tools/securityadmin.sh -f <file> -t internalusers -icl -nhnv -cacert config/certs/ca.crt -cert /tmp/admin.crt -key /tmp/admin-pkcs8.key`.
+     Then delete the two files from the pod's `/tmp` and the local
+     directory (`cd - && rm -r "$D"`).
 
    - Never `--set` an item of `contentExternal.env`: Helm replaces the whole
      list, silently dropping `CONTENT_SINK` and `CHUNK_PROFILE`. Use
