@@ -3,17 +3,59 @@ from typing import cast
 
 from scrapy import Request, Spider
 from scrapy.crawler import Crawler
-from scrapy.http import Response
+from scrapy.http import HtmlResponse, Response
 from scrapy_playwright.handler import ScrapyPlaywrightDownloadHandler
+
+from netguard import BlockedDestinationError
+from netguard.http import GuardedSession, ResponseTooSlowError
+from scrapper.outbound import DestinationRefusedError, guarded_launch_options
 
 
 PLAYWRIGHT_TIMEOUT_MAX_RETRIES = 3
+DIRECT_DOWNLOAD_MAX_REDIRECTS = 10
+DIRECT_DOWNLOAD_MAX_SECONDS = 300
+
+
+def direct_download(request: Request, max_bytes: int, verify: bool = True) -> Response:
+    """Download *request* without a browser. Blocking."""
+    with GuardedSession(
+        max_redirects=DIRECT_DOWNLOAD_MAX_REDIRECTS,
+        max_seconds=DIRECT_DOWNLOAD_MAX_SECONDS,
+    ) as session:
+        session.verify = verify
+        response = session.get(
+            request.url,
+            headers=cast(dict[str, str], request.headers.to_unicode_dict()),
+            timeout=30,
+            stream=True,
+        )
+        with response:
+            response.raise_for_status()
+            body = session.read_limited(response, max_bytes)
+    # The body is already decoded; Scrapy would try to decompress it again.
+    headers = {
+        name: value
+        for name, value in response.headers.items()
+        if name.lower() != "content-encoding"
+    }
+    return HtmlResponse(
+        url=response.url,
+        status=response.status_code,
+        headers=headers,
+        body=body,
+        encoding="utf-8",
+        request=request,
+    )
 
 
 class DownloadHandler(ScrapyPlaywrightDownloadHandler):
     def __init__(self, crawler: Crawler) -> None:
-        super().__init__(crawler)
         self.crawler = crawler
+        self._init_handler()
+
+    def _init_handler(self) -> None:
+        super().__init__(self.crawler)
+        self.config.launch_options = guarded_launch_options(self.config.launch_options)
 
     @classmethod
     def from_crawler(cls, crawler: Crawler) -> "DownloadHandler":
@@ -65,13 +107,15 @@ class DownloadHandler(ScrapyPlaywrightDownloadHandler):
                     f"request timed out due to playwright: {request.url}. "
                     f"Giving up after {_attempt} attempts"
                 )
+                # Scrapy would start all attempts over, up to RETRY_TIMES.
+                request.meta["dont_retry"] = True
                 raise
             spider.logger.warning(
                 f"request timed out due to playwright: {request.url}. "
                 f"Try again ({_attempt}/{PLAYWRIGHT_TIMEOUT_MAX_RETRIES})"
             )
             await self._close()
-            super().__init__(self.crawler)  # Re-initialize with the same crawler
+            self._init_handler()
             await self._launch()
             return await self._download_request(request, spider, _attempt + 1)
         except Exception as e:
@@ -82,30 +126,24 @@ class DownloadHandler(ScrapyPlaywrightDownloadHandler):
                 )
                 # Fall back to direct HTTP download
                 try:
-                    import requests
-
-                    # Use requests for simplicity in async context
-                    response = requests.get(
-                        request.url,
-                        headers=cast(dict[str, str], request.headers.to_unicode_dict()),
-                        timeout=30,
+                    response = await asyncio.to_thread(
+                        direct_download,
+                        request,
+                        self.crawler.settings.getint("DOWNLOAD_MAXSIZE"),
+                        not self.crawler.settings.getbool(
+                            "SCRAPPER_IGNORE_HTTPS_ERRORS"
+                        ),
                     )
-                    response.raise_for_status()
-
                     spider.logger.info(
-                        f"Direct HTTP download completed: {request.url} ({len(response.content)} bytes)"
+                        f"Direct HTTP download completed: {request.url} ({len(response.body)} bytes)"
                     )
-
-                    from scrapy.http import HtmlResponse
-
-                    return HtmlResponse(
-                        url=response.url,
-                        status=response.status_code,
-                        headers=dict(response.headers),
-                        body=response.content,
-                        encoding="utf-8",
-                        request=request,
-                    )
+                    return response
+                except BlockedDestinationError:
+                    # Without the reason, which names the address.
+                    raise DestinationRefusedError from None
+                except ResponseTooSlowError:
+                    request.meta["dont_retry"] = True
+                    raise
                 except Exception as download_error:
                     spider.logger.error(
                         f"Direct HTTP download failed for {request.url}: {download_error}"

@@ -41,6 +41,8 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/109.0.0.0 Safari/537.36"
 )
 
+# Applies to spiders that follow links to find pages. Spiders that fetch pages
+# already chosen or stored turn it off, each with its reason.
 ROBOTSTXT_OBEY = True
 
 CONCURRENT_REQUESTS = 1
@@ -71,12 +73,35 @@ ALLOWED_FILETYPES = [
 SCRAPED_DIRECTORY = os.environ.get("SCRAPED_DIRECTORY", "/scrapped-data")
 CKB_RUUTER_INTERNAL = _constants.ckb_ruuter_internal
 CKB_EESTI_BASE_URL = _constants.ckb_eesti_base_url
+# The object storage file-processing signs download URLs for. The one address
+# that may be non-public; see scrapper/outbound.py.
+S3_ENDPOINT_URL = os.environ.get("S3_ENDPOINT_URL", "")
 DOWNLOAD_DELAY = 0.2
+
+# Off by default: a site with an invalid certificate is not fetched. Turning it
+# on accepts any certificate, in the browser and in plain downloads
+# (but not for the eesti.ee API, which is a fixed address).
+SCRAPPER_IGNORE_HTTPS_ERRORS = (
+    os.environ.get("SCRAPPER_IGNORE_HTTPS_ERRORS", "").strip().lower() == "true"
+)
+# For requests that do not use the browser, which are uploaded files.
+# SitemapCollectSpider turns it off for robots.txt.
+DOWNLOAD_VERIFY_CERTIFICATES = not SCRAPPER_IGNORE_HTTPS_ERRORS
 
 DOWNLOAD_HANDLERS = {
     "http": "scrapper.download_handler.DownloadHandler",
     "https": "scrapper.download_handler.DownloadHandler",
+    # On by default in Scrapy, not used here.
+    "data": None,
+    "file": None,
+    "ftp": None,
+    "s3": None,
 }
+# Before RobotsTxtMiddleware (100), which sends a request of its own.
+DOWNLOADER_MIDDLEWARES = {"scrapper.outbound.OutboundMiddleware": 40}
+TWISTED_DNS_RESOLVER = "scrapper.outbound.GuardedResolver"
+# A proxy from the environment would resolve names itself, past the resolver.
+HTTPPROXY_ENABLED = False
 PLAYWRIGHT_DEFAULT_NAVIGATION_TIMEOUT = 30_000
 TWISTED_REACTOR = "twisted.internet.asyncioreactor.AsyncioSelectorReactor"
 PLAYWRIGHT_MAX_CONTEXTS = 1

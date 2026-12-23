@@ -18,6 +18,7 @@ class EestiSpider(BaseSpider):
 
     DOWNLOAD_DELAY = 0
     custom_settings = {  # pyright: ignore[reportIncompatibleVariableOverride]
+        # Only calls the fixed eesti.ee API, no pages are discovered.
         "ROBOTSTXT_OBEY": False,
         "DOWNLOAD_DELAY": DOWNLOAD_DELAY,
     }

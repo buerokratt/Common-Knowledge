@@ -2,11 +2,18 @@ import mimetypes
 import hashlib
 import contextlib
 
+from collections.abc import Iterable
 from typing import Any, AsyncIterator
+from urllib.parse import urlsplit
+from weakref import WeakSet
 
 import requests
 from bs4 import BeautifulSoup
-from playwright.async_api import Page
+from playwright.async_api import (
+    Error as PlaywrightError,
+    Page,
+    Request as PlaywrightRequest,
+)
 
 from fake_useragent import UserAgent
 from scrapy import Spider, Request
@@ -16,19 +23,28 @@ from twisted.python.failure import Failure
 
 from api.models import BaseObject
 from scrapper.items import FileItem, MetadataItem, Metadata, ScrappedItem
+from scrapper.outbound import DestinationRefusedError
 from scrapper.utils import send_error, is_archive_url
+
+
+READ_PAGE_ATTEMPTS = 3
+# What the text of a page can depend on, unlike images, styles and fonts.
+CONTENT_RESOURCES = {"document", "script", "xhr", "fetch"}
 
 
 class BaseSpider(Spider):
     task: BaseObject
     report_id: str | None = None
     handle_httpstatus_list = [*range(600)]
+    # Whether requests may go to the object storage; see scrapper/outbound.py.
+    uses_object_storage = False
 
     def __init__(self, name: str | None = None, **kwargs: object) -> None:
         super().__init__(name, **kwargs)
 
         self.ua = UserAgent(platforms="desktop")
         self.report_id = None
+        self.incomplete_pages: WeakSet[Page] = WeakSet()
 
         task = kwargs.get("task")
         if isinstance(task, BaseObject):
@@ -53,14 +69,46 @@ class BaseSpider(Spider):
         return {
             "playwright": True,
             "playwright_include_page": True,
+            "playwright_page_event_handlers": {
+                "requestfailed": "report_blocked_content",
+            },
             "playwright_page_goto_kwargs": {
                 "timeout": 30_000,
                 "wait_until": "load",
             },
             "playwright_context_kwargs": {
-                "ignore_https_errors": True,
+                "ignore_https_errors": self.settings.getbool(
+                    "SCRAPPER_IGNORE_HTTPS_ERRORS"
+                ),
             },
         }
+
+    def report_blocked_content(self, request: PlaywrightRequest) -> None:
+        """Note, once per page, content lost to an invalid certificate.
+
+        The page itself still loads, so nothing else shows that it is incomplete.
+        """
+        if (
+            "ERR_CERT_" not in (request.failure or "")
+            or request.resource_type not in CONTENT_RESOURCES
+        ):
+            return
+        try:
+            frame = request.frame
+            page = frame.page
+        except PlaywrightError:
+            return  # the page itself, before it has a frame
+        if request.is_navigation_request() and frame.parent_frame is None:
+            return  # the page itself, which fails and is reported as such
+        if page in self.incomplete_pages:
+            return
+        self.incomplete_pages.add(page)
+        self.log_error_to_source_run_page(
+            page.url,
+            "scrapper",
+            f"Content from {urlsplit(request.url).netloc} was not loaded because of "
+            "an invalid certificate, the page may be incomplete",
+        )
 
     def get_headers(self) -> dict:
         return {
@@ -93,6 +141,15 @@ class BaseSpider(Spider):
             await page.context.close()
             self.logger.info(f"Page closed {response.url}")
 
+    async def read_page(self, page: Page) -> tuple[str, str]:
+        """Title and rendered HTML, waiting if the page is navigating."""
+        for _ in range(READ_PAGE_ATTEMPTS - 1):
+            try:
+                return await page.title(), await page.content()
+            except PlaywrightError:
+                await page.wait_for_load_state("load")
+        return await page.title(), await page.content()
+
     def log_error_to_source_run_page(
         self, request: str | Request, error_type: str, error_message: str
     ) -> None:
@@ -101,27 +158,43 @@ class BaseSpider(Spider):
         # Log to file as well as database
         self.logger.error(f"[{error_type}] {url}: {error_message}")
 
-        send_error(
-            self.settings.get("CKB_RUUTER_INTERNAL"),
-            url,
-            error_type,
-            error_message,
-            self.task.source_id,
-            self.task.agency_id,
-            self.report_id or "",
-        )
+        try:
+            send_error(
+                self.settings.get("CKB_RUUTER_INTERNAL"),
+                url,
+                error_type,
+                error_message,
+                self.task.source_id,
+                self.task.agency_id,
+                self.report_id or "",
+            )
+        except requests.RequestException as e:
+            self.logger.error(f"Could not report the error for {url}: {e}")
 
-    async def errback(self, failure: Failure) -> None:
+    async def errback(self, failure: Failure) -> AsyncIterator[Request]:
         request = getattr(failure, "request", None)
         if request is None:
             return
 
         self.log_error_to_source_run_page(
-            request, error_type="scrapper", error_message=str(failure)
+            request,
+            error_type="scrapper",
+            error_message=str(
+                failure.value if failure.check(DestinationRefusedError) else failure
+            ),
         )
         page = request.meta.get("playwright_page")
         if page is not None:
-            await page.close()
+            # The browser may already be gone after a timeout.
+            with contextlib.suppress(PlaywrightError):
+                await page.close()
+
+        for next_request in self.after_failure(request):
+            yield next_request
+
+    def after_failure(self, request: Request) -> Iterable[Request]:
+        """Called when *request* got no usable response; returns what to do next."""
+        return ()
 
     async def parse(
         self, response: Response, **kwargs: object
@@ -167,9 +240,23 @@ class BaseSpider(Spider):
                             f"Timeout waiting for content, proceeding anyway: {e}"
                         )
 
-                    title = await page.title()
-                    # Get the fully rendered HTML after JavaScript execution
-                    rendered_html = await page.content()
+                    title, rendered_html = await self.read_page(page)
+                    if urlsplit(page.url).scheme == "chrome-error":
+                        # The page navigated by itself to an address that could
+                        # not be loaded. What is left is the browser's error
+                        # page, which must not replace the stored content.
+                        response.meta["content_lost"] = True
+                        self.log_error_to_source_run_page(
+                            response.request or response.url,
+                            "scrapper",
+                            "The page moved to an address that cannot be loaded",
+                        )
+                        return
+                    if page in self.incomplete_pages:
+                        response.meta["content_incomplete"] = True
+                    if page.url == "about:blank":
+                        # A download: the content is in the response only.
+                        title, rendered_html = response.url, None
                 else:
                     title = response.url
         else:

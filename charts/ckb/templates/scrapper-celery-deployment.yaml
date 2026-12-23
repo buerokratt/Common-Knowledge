@@ -21,6 +21,7 @@ spec:
           imagePullPolicy: {{ .Values.scrapperCelery.image.pullPolicy }}
           env:
             {{- include "ckb.scrapper.brokerEnv" (dict "root" $ "component" "scrapperCelery") | nindent 12 }}
+            {{- include "ckb.scrapper.objectStorageEnv" . | nindent 12 }}
             {{- range .Values.scrapperCelery.env }}
             - name: {{ .name }}
               value: {{ .value | quote }}
@@ -33,6 +34,9 @@ spec:
             - name: data
               mountPath: /data
           {{- end }}
+          {{- with .Values.scrapperCelery.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
       volumes:
         - name: constants-config
           configMap:
@@ -40,5 +44,8 @@ spec:
       {{- if .Values.scrapperCelery.volumes.enabled }}
         - name: data
           emptyDir: {}
+      {{- end }}
+      {{- with .Values.scrapperCelery.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
       {{- end }}
 {{- end }}
