@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import socket
 import threading
+import time
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urljoin
@@ -32,6 +33,12 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from urllib3.exceptions import (
+    ConnectTimeoutError,
+    NameResolutionError,
+    NewConnectionError,
+)
+from urllib3.util.connection import allowed_gai_family, create_connection
 
 from netguard import BlockedDestinationError, check_url, is_public_ip, normalize_host
 
@@ -56,12 +63,19 @@ class _Deadline:
 
     def __init__(self, seconds: float) -> None:
         self.seconds = seconds
-        self.expired = False
+        self._end = time.monotonic() + seconds
         self._lock = threading.Lock()
         self._handles: list[socket.socket] = []
         self._timer = threading.Timer(seconds, self._expire)
         self._timer.daemon = True
         self._timer.start()
+
+    def seconds_left(self) -> float:
+        return self._end - time.monotonic()
+
+    @property
+    def expired(self) -> bool:
+        return self.seconds_left() <= 0
 
     def watch(self, sock: socket.socket) -> None:
         # A duplicate, because wrapping a socket in TLS detaches the original.
@@ -73,10 +87,11 @@ class _Deadline:
                 _shutdown(handle)
 
     def _expire(self) -> None:
+        # A reader sees a shutdown as the end of the body and checks ``expired``
+        # to tell that it was cut off, so never shut down before the end.
+        while (left := self.seconds_left()) > 0:
+            time.sleep(left)
         with self._lock:
-            # Set first: a reader sees a shutdown as the end of the body, and
-            # must be able to tell that the body was cut off.
-            self.expired = True
             for handle in self._handles:
                 _shutdown(handle)
 
@@ -112,12 +127,52 @@ def _check_peer(sock: socket.socket, host: str, allowed_hosts: frozenset[str]) -
         )
 
 
+def _connect(
+    conn: HTTPConnection, timeout: float | None, deadline: _Deadline
+) -> socket.socket:
+    """Connect *conn* to its host within the time left.
+
+    urllib3 gives each address of a host the full connect timeout, so a host
+    with many addresses that do not answer could take any amount of time.
+    """
+    host = conn._dns_host  # pyright: ignore[reportAttributeAccessIssue]
+    try:
+        found = socket.getaddrinfo(
+            host, conn.port, allowed_gai_family(), socket.SOCK_STREAM
+        )
+    except socket.gaierror as e:
+        raise NameResolutionError(conn.host, conn, e) from e
+    error: OSError | None = None
+    for *_, address in found:
+        left = deadline.seconds_left()
+        if left <= 0:
+            break
+        try:
+            sock = create_connection(
+                (str(address[0]), conn.port),
+                left if timeout is None else min(timeout, left),
+                source_address=conn.source_address,
+                socket_options=conn.socket_options,
+            )
+        except OSError as e:
+            error = e
+            continue
+        sock.settimeout(timeout)
+        return sock
+    if error is None or isinstance(error, TimeoutError):
+        raise ConnectTimeoutError(conn, f"connecting to {conn.host} timed out")
+    raise NewConnectionError(conn, f"cannot connect to {conn.host}: {error}") from error
+
+
 def _pool_classes(
     allowed_hosts: frozenset[str], deadline: _Deadline | None
 ) -> dict[str, type]:
     class Conn(HTTPConnection):
         def _new_conn(self) -> socket.socket:
-            sock = super()._new_conn()
+            if deadline is None:
+                sock = super()._new_conn()
+            else:
+                sock = _connect(self, self.timeout, deadline)
             _check_peer(sock, self.host, allowed_hosts)
             if deadline is not None:
                 deadline.watch(sock)
@@ -125,7 +180,10 @@ def _pool_classes(
 
     class TLSConn(HTTPSConnection):
         def _new_conn(self) -> socket.socket:
-            sock = super()._new_conn()
+            if deadline is None:
+                sock = super()._new_conn()
+            else:
+                sock = _connect(self, self.timeout, deadline)
             _check_peer(sock, self.host, allowed_hosts)
             if deadline is not None:
                 deadline.watch(sock)
@@ -184,8 +242,8 @@ class GuardedSession(requests.Session):
     *max_seconds* counts from the creation of the session and covers all its
     requests, redirects and body reads together, so use a new session for each
     download and close it afterwards. When the time is up, ResponseTooSlowError
-    is raised. Only looking up and connecting to a host are not cut short; the
-    connect timeout limits each connection attempt.
+    is raised. Only a name lookup is not cut short; the system's resolver has
+    its own timeout.
     """
 
     def __init__(
