@@ -1,13 +1,21 @@
-from collections.abc import AsyncIterator
-from contextlib import suppress
+from collections import Counter
+from collections.abc import AsyncIterator, Iterator
+from typing import Any
 
 import requests
 from scrapy import Request
 from scrapy.http import Response
 
-from api.models import SpecifiedLinksScrapeTask
+from api.models import ApiFileToScrape, LinkToScrape, SpecifiedLinksScrapeTask
+from netguard import host_of
 from scrapper.items import ScrappedItem
 from scrapper.spiders.base_spider import BaseSpider
+
+# A site that is down would otherwise be tried page by page, for hours.
+MAX_FAILURES_IN_A_ROW = 20
+STATUS_UPDATE_TIMEOUT_SECONDS = 30
+
+SourceFile = LinkToScrape | ApiFileToScrape
 
 
 class SpecifiedPagesSpider(BaseSpider):
@@ -18,29 +26,89 @@ class SpecifiedPagesSpider(BaseSpider):
 
     def __init__(self, name: str | None = None, **kwargs: object) -> None:
         super().__init__(name, **kwargs)
+        self.failures_in_a_row: Counter[str] = Counter()  # by failure_group()
+        # What is left to scrape: URLs with the files they belong to.
+        self.files: Iterator[tuple[str, SourceFile]] = iter(())
         task = kwargs.get("task")
         if isinstance(task, SpecifiedLinksScrapeTask):
             self.task = task
-            self.start_urls = [task.urls[0].url.unicode_string()]
-            self.url_iter = iter([url.url.unicode_string() for url in task.urls[1:]])
-            self.urls = task.urls
+            self.files = ((link.url.unicode_string(), link) for link in task.urls)
 
-    def get_base_id_and_hash(self, url: str) -> tuple[str | None, str | None]:
-        base_id = None
-        hashed = None
-        self.logger.info(f"number of urls: {len(self.urls)}")
-        for source_file in self.urls:
-            if source_file.url.unicode_string() == url:
-                base_id = source_file.id
-                hashed = source_file.hash
-        return base_id, hashed
+    async def start(self) -> AsyncIterator[Any]:
+        for request in self.next_request():
+            yield request
+
+    def next_request(self) -> Iterator[Request]:
+        """The request for the next file of the run, if there is one."""
+        for url, source_file in self.files:
+            request = Request(
+                url,
+                callback=self.parse,
+                errback=self.errback,
+                # The file goes along because it cannot be found by URL later:
+                # Request changes some URLs, and a list may contain one twice.
+                meta={**self.get_meta(), "source_file": source_file},
+                headers=self.get_headers(),
+                # A URL listed twice must not end the run.
+                dont_filter=True,
+            )
+            group = self.failure_group(request)
+            if self.failures_in_a_row[group] >= MAX_FAILURES_IN_A_ROW:
+                self.settle_failed_file(request)
+                continue
+            yield request
+            return
+
+    def failure_group(self, request: Request) -> str:
+        """Requests that are skipped together after too many failures."""
+        return host_of(request.url)
+
+    def update_file_status(self, request: Request, status: str) -> None:
+        """A failed update is only logged, the run goes on with other files."""
+        base_id = request.meta["source_file"].id
+        try:
+            requests.post(
+                f"{self.settings.get('CKB_RUUTER_INTERNAL')}/source-file/update-scrapped-file-stop-scrapping",
+                json={"base_id": base_id, "status": status},
+                timeout=STATUS_UPDATE_TIMEOUT_SECONDS,
+            )
+        except requests.RequestException as e:
+            self.logger.error(f"Could not set file {base_id} to {status}: {e}")
+
+    def settle_failed_file(self, request: Request) -> None:
+        """Take the file out of the `scraping` status after a failure.
+
+        With a hash there is cleaned content from an earlier run. It is still
+        valid, so the file goes back to `finished`, the only status scheduled
+        refreshes and the export pick up.
+        """
+        hashed = request.meta["source_file"].hash
+        self.update_file_status(request, "finished" if hashed else "failed")
+
+    def after_failure(self, request: Request) -> Iterator[Request]:
+        self.settle_failed_file(request)
+        self.check_source_is_stopping()
+        group = self.failure_group(request)
+        self.failures_in_a_row[group] += 1
+        if self.failures_in_a_row[group] == MAX_FAILURES_IN_A_ROW:
+            self.give_up(request)
+        yield from self.next_request()
+
+    def give_up(self, request: Request) -> None:
+        """Called once per failure group; next_request skips the rest of it."""
+        self.log_error_to_source_run_page(
+            request,
+            "scrapper",
+            f"{MAX_FAILURES_IN_A_ROW} pages in a row could not be loaded, "
+            "the remaining pages of this site are skipped",
+        )
 
     async def parse(
         self, response: Response, **kwargs: object
     ) -> AsyncIterator[ScrappedItem | Request]:
         assert response.request is not None
         request = response.request
-        base_id, hashed = self.get_base_id_and_hash(request.url)
+        source_file = request.meta["source_file"]
 
         async for obj in super().parse(response, **kwargs):
             if not isinstance(obj, ScrappedItem):
@@ -53,16 +121,13 @@ class SpecifiedPagesSpider(BaseSpider):
             ):
                 break
 
-            obj.source_file_id = base_id
+            obj.source_file_id = source_file.id
 
-            if hashed is not None and obj.hash == hashed:
+            if obj.hash == source_file.hash:
                 self.logger.info(
                     f"Skipping {obj.metadata.source_url} because hash did not changed and it contains same data"
                 )
-                requests.post(
-                    f"{self.settings.get('CKB_RUUTER_INTERNAL')}/source-file/update-scrapped-file-stop-scrapping",
-                    json={"base_id": base_id, "status": "finished"},
-                )
+                self.update_file_status(request, "finished")
                 continue
 
             if obj.metadata.file_type not in self.settings.get("ALLOWED_FILETYPES"):
@@ -70,10 +135,7 @@ class SpecifiedPagesSpider(BaseSpider):
                     f"Skipping {obj.metadata.source_url} because file type "
                     f"is {obj.metadata.file_type} and it is not allowed"
                 )
-                requests.post(
-                    f"{self.settings.get('CKB_RUUTER_INTERNAL')}/source-file/update-scrapped-file-stop-scrapping",
-                    json={"base_id": base_id, "status": "failed"},
-                )
+                self.update_file_status(request, "failed")
                 self.log_error_to_source_run_page(
                     request,
                     "content",
@@ -83,23 +145,20 @@ class SpecifiedPagesSpider(BaseSpider):
 
             yield obj
 
+        if response.meta.get("content_lost"):
+            for next_request in self.after_failure(request):
+                yield next_request
+            return
+        self.failures_in_a_row[self.failure_group(request)] = 0
+
         if response.status is None or response.status >= 300 or response.status < 200:
             self.logger.info(
                 f"{request.url} Not found with status code {response.status}"
             )
-            requests.post(
-                f"{self.settings.get('CKB_RUUTER_INTERNAL')}/source-file/update-scrapped-file-stop-scrapping",
-                json={"base_id": base_id, "status": "not_found"},
-            )
+            self.update_file_status(request, "not_found")
             self.log_error_to_source_run_page(
                 request, "http", f"invalid status code: {response.status}"
             )
 
-        with suppress(StopIteration):
-            yield Request(
-                next(self.url_iter),
-                callback=self.parse,
-                errback=self.errback,
-                meta=self.get_meta(),
-                headers=self.get_headers(),
-            )
+        for next_request in self.next_request():
+            yield next_request

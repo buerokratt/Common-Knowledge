@@ -1,14 +1,16 @@
 import datetime
 from collections.abc import Iterator
-from typing import TYPE_CHECKING
 
 import requests
-
-if TYPE_CHECKING:
-    from scrapy.crawler import Crawler  # type: ignore[import-untyped]
+from scrapy import Request
+from scrapy.exceptions import CloseSpider
 
 from api.models import EntireSourceScrapperTask, LinkToScrape
-from scrapper.spiders.specified_pages_spider import SpecifiedPagesSpider
+from scrapper.spiders.specified_pages_spider import (
+    MAX_FAILURES_IN_A_ROW,
+    SourceFile,
+    SpecifiedPagesSpider,
+)
 
 
 class EntireSourceSpider(SpecifiedPagesSpider):
@@ -19,45 +21,23 @@ class EntireSourceSpider(SpecifiedPagesSpider):
         task = kwargs.get("task")
         if isinstance(task, EntireSourceScrapperTask):
             self.task = task
-            # Defer any initialization that requires Scrapy settings until
-            # after the crawler has been attached (see from_crawler below).
-            self.url_iter = None
-            self.start_urls = []
-            self.urls = []
+            self.files = self.claim_files()
 
-    @classmethod
-    def from_crawler(
-        cls, crawler: "Crawler", *args: object, **kwargs: object
-    ) -> "EntireSourceSpider":
-        """Create spider and perform crawler-dependent initialization.
+    def failure_group(self, request: Request) -> str:
+        """One for the whole run: only failures at all its hosts end it."""
+        return ""
 
-        Scrapy calls the classmethod `from_crawler` which attaches the
-        crawler (and therefore `settings`) to the spider *after* the
-        instance is constructed. Any initialization that needs access to
-        `self.settings` must happen here, not in `__init__`.
-        """
-        spider = super().from_crawler(crawler, *args, **kwargs)
-        task = kwargs.get("task")
-        if isinstance(task, EntireSourceScrapperTask):
-            spider.url_iter = spider.urls_iter_impl()
-            # start_url_impl consumes the iterator once to produce the
-            # initial start URL. If the iterator is empty, it returns an
-            # empty iterator (so start_urls becomes []).
-            spider.start_urls = list(spider.start_url_impl())
-        return spider
+    def give_up(self, request: Request) -> None:
+        """End the run; files that are not claimed yet stay `finished`."""
+        self.log_error_to_source_run_page(
+            request,
+            "scrapper",
+            f"{MAX_FAILURES_IN_A_ROW} pages in a row could not be loaded, "
+            "the run is ended",
+        )
+        raise CloseSpider("too many failures in a row")
 
-    def start_url_impl(self) -> Iterator[str]:
-        if self.url_iter is None:
-            return iter(())
-
-        try:
-            first_url = next(self.url_iter)
-        except StopIteration:
-            return iter(())
-
-        return iter((first_url,))
-
-    def urls_iter_impl(self) -> Iterator[str]:
+    def claim_files(self) -> Iterator[tuple[str, SourceFile]]:
         scrapped_before = datetime.datetime.now(datetime.UTC).isoformat()
         # get-one-source-file-to-scrape claims any file currently `finished`
         # and last scraped before `scrapped_before`. This guard is a
@@ -85,6 +65,4 @@ class EntireSourceSpider(SpecifiedPagesSpider):
                 return
             already_claimed_ids.add(link.id)
 
-            self.urls.append(link)
-
-            yield link.url.unicode_string()
+            yield link.url.unicode_string(), link

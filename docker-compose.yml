@@ -541,6 +541,9 @@ services:
       - ./constants.ini:/constants.ini:ro
     environment:
       - BROKER_URL=pyamqp://${RABBITMQ_USER:?set RABBITMQ_USER in .env}:${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}@rabbit-scrapper/scrapper
+      # Uploaded files are fetched from here; the only address the scrapper may
+      # reach that is not public. Same value as file-processing-api.
+      - S3_ENDPOINT_URL=${S3_ENDPOINT_URL}
     depends_on:
       - rabbit-scrapper
     networks:

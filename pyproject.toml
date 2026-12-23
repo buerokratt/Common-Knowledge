@@ -32,6 +32,7 @@ scrapper = [
     "pydantic-settings==2.10.1",
     "scrapy-playwright==0.0.46",
     "fake-useragent==2.2.0",
+    "requests==2.33.0",
     "beautifulsoup4==4.14.3",
 ]
 scheduler = [
@@ -159,7 +160,7 @@ venv = ".venv"
 
 include = [
   "cleaning", "content-external", "data-export", "file-processing",
-  "scheduler", "scrapper",
+  "netguard", "scheduler", "scrapper",
 ]
 exclude = [
   "**/.venv", "**/__pycache__", "build", "dist", ".git",
@@ -175,7 +176,8 @@ typeCheckingMode = "standard"
 
 [[tool.pyright.executionEnvironments]]
 root = "cleaning"
-extraPaths = ["cleaning"]
+# "." for the shared top-level `netguard` package, copied into the image.
+extraPaths = ["cleaning", "."]
 
 [[tool.pyright.executionEnvironments]]
 root = "content-external"
@@ -195,4 +197,4 @@ extraPaths = ["scheduler"]
 
 [[tool.pyright.executionEnvironments]]
 root = "scrapper"
-extraPaths = ["scrapper"]
+extraPaths = ["scrapper", "."]

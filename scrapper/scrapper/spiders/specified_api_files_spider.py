@@ -30,39 +30,14 @@ class SpecifiedApiFilesSpider(SpecifiedPagesSpider):
         task = kwargs.get("task")
         if isinstance(task, SpecifiedApiFilesScrapeTask):
             self.task = task
-            # Convert api_files to the format SpecifiedPagesSpider expects
-            self.urls = task.api_files
-            if self.urls:
-                # Set start_urls like SpecifiedPagesSpider does
-                self.start_urls = [self.construct_api_url(self.urls[0].external_id)]
-                # Create iterator for remaining URLs
-                remaining_urls = [
-                    self.construct_api_url(api_file.external_id)
-                    for api_file in self.urls[1:]
-                ]
-                self.url_iter = iter(remaining_urls)
+            self.files = (
+                (self.construct_api_url(api_file.external_id), api_file)
+                for api_file in task.api_files
+            )
 
     def construct_api_url(self, external_id: str) -> str:
         """Construct API URL from external_id like EestiSpider does"""
         return f"{self.article_api}/{external_id}"
-
-    def get_base_id_and_hash(self, url: str) -> tuple[str | None, str | None]:
-        """
-        Same as SpecifiedPagesSpider but matches by externalId instead of URL
-        """
-        base_id = None
-        hashed = None
-
-        # Extract external_id from API URL
-        external_id = url.split("/")[-1]
-
-        for api_file in self.urls:
-            if api_file.external_id == external_id:
-                base_id = api_file.id
-                hashed = api_file.hash
-                break
-
-        return base_id, hashed
 
     def fetch_article_from_api(self, external_id: str) -> Optional[Dict]:
         """Fetch article content from Eesti.ee API (same as EestiSpider)"""
@@ -85,7 +60,8 @@ class SpecifiedApiFilesSpider(SpecifiedPagesSpider):
         assert response.request is not None
         request = response.request
         # Get database info for hash comparison (same as SpecifiedPagesSpider)
-        base_id, hashed = self.get_base_id_and_hash(request.url)
+        source_file = request.meta["source_file"]
+        base_id, hashed = source_file.id, source_file.hash
 
         # Extract external_id from API URL
         external_id = request.url.split("/")[-1]
