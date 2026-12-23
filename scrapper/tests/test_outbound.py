@@ -7,8 +7,11 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -247,3 +250,37 @@ def test_direct_download_refuses_internal_address() -> None:
 
     with pytest.raises(BlockedDestinationError):
         direct_download(Request("http://127.0.0.1:9/x"), 1000)
+
+
+def test_direct_download_time_limit_covers_the_headers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import netguard.http
+    from scrapper import download_handler
+
+    def everything_is_public(address: str) -> bool:
+        return True
+
+    monkeypatch.setattr(netguard, "is_public_ip", everything_is_public)
+    monkeypatch.setattr(netguard.http, "is_public_ip", everything_is_public)
+    monkeypatch.setattr(download_handler, "DIRECT_DOWNLOAD_MAX_SECONDS", 0.5)
+
+    def answer(listener: socket.socket) -> None:
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nX-Long: ")
+            try:
+                for _ in range(200):
+                    conn.sendall(b"a")
+                    time.sleep(0.05)
+            except OSError:
+                pass  # client gave up, as it should
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        threading.Thread(target=answer, args=(listener,), daemon=True).start()
+        started = time.monotonic()
+        with pytest.raises(netguard.http.ResponseTooSlowError):
+            port = listener.getsockname()[1]
+            download_handler.direct_download(Request(f"http://127.0.0.1:{port}/"), 1000)
+    assert time.monotonic() - started < 3
