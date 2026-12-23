@@ -6,10 +6,11 @@ services: a test passes only if a blocked request never reaches them.
 
 from __future__ import annotations
 
+import gzip
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -22,7 +23,6 @@ from netguard.http import (
     GuardedSession,
     ResponseTooLargeError,
     ResponseTooSlowError,
-    read_limited,
 )
 
 PUBLIC_IP = "93.184.216.34"
@@ -289,12 +289,7 @@ def test_session_ignores_environment_proxy(
     assert session.get(server.url("/direct"), timeout=5).text == "direct"
 
 
-def test_session_does_not_read_large_redirect_body(
-    server: _Server, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import netguard.http
-
-    monkeypatch.setattr(netguard.http, "MAX_REDIRECT_BODY_BYTES", 1000)
+def test_session_does_not_read_redirect_body(server: _Server) -> None:
     server.routes["/start"] = (
         302,
         {"Location": "/final", "Transfer-Encoding": "chunked"},
@@ -305,14 +300,6 @@ def test_session_does_not_read_large_redirect_body(
     r = session.get(server.url("/start"), timeout=5)
     assert r.text == "ok"
     assert r.history[0].content == b""
-
-
-def test_session_keeps_small_redirect_body(server: _Server) -> None:
-    server.routes["/start"] = (302, {"Location": "/final"}, b"moved")
-    server.routes["/final"] = (200, {"Content-Type": "text/plain"}, b"ok")
-    r = GuardedSession(allowed_hosts=["127.0.0.1"]).get(server.url("/start"), timeout=5)
-    assert r.text == "ok"
-    assert r.history[0].content == b"moved"
 
 
 def test_session_limits_redirects(server: _Server) -> None:
@@ -349,44 +336,154 @@ def test_session_blocks_dns_rebinding(
 # ---------------------------------------------------------------------------
 
 
+def _download(url: str, max_bytes: int = 1000, max_seconds: float = 10) -> bytes:
+    with GuardedSession(
+        allowed_hosts=["127.0.0.1"], max_seconds=max_seconds
+    ) as session:
+        session.verify = False
+        return session.read_limited(session.get(url, stream=True, timeout=5), max_bytes)
+
+
 def test_read_limited_under_limit(server: _Server) -> None:
     server.routes["/small"] = (200, {"Content-Type": "image/png"}, b"x" * 100)
-    r = GuardedSession(allowed_hosts=["127.0.0.1"]).get(
-        server.url("/small"), stream=True, timeout=5
+    assert _download(server.url("/small")) == b"x" * 100
+
+
+def test_read_limited_decodes_compressed_body(server: _Server) -> None:
+    server.routes["/small.svg"] = (
+        200,
+        {"Content-Type": "image/svg+xml", "Content-Encoding": "gzip"},
+        gzip.compress(b"<svg/>"),
     )
-    assert read_limited(r, 1000) == b"x" * 100
-
-
-def test_read_limited_stops_slow_body(server: _Server) -> None:
-    server.drips["/slow.png"] = 0.05
-    session = GuardedSession(allowed_hosts=["127.0.0.1"])
-    r = session.get(server.url("/slow.png"), stream=True, timeout=5)
-    started = time.monotonic()
-    with pytest.raises(ResponseTooSlowError):
-        read_limited(r, 1_000_000, max_seconds=0.5)
-    assert time.monotonic() - started < 3
+    assert _download(server.url("/small.svg")) == b"<svg/>"
 
 
 def test_read_limited_rejects_declared_size(server: _Server) -> None:
     server.routes["/big"] = (200, {"Content-Type": "image/png"}, b"x" * 5000)
-    r = GuardedSession(allowed_hosts=["127.0.0.1"]).get(
-        server.url("/big"), stream=True, timeout=5
-    )
     with pytest.raises(ResponseTooLargeError, match="Content-Length"):
-        read_limited(r, 1000)
+        _download(server.url("/big"))
 
 
-def test_read_limited_rejects_undeclared_size(server: _Server) -> None:
-    server.routes["/chunked"] = (
-        200,
-        {"Content-Type": "image/png", "Transfer-Encoding": "chunked"},
-        b"x" * 5000,
-    )
-    r = GuardedSession(allowed_hosts=["127.0.0.1"]).get(
-        server.url("/chunked"), stream=True, timeout=5
-    )
+@pytest.mark.parametrize("encoding", ["", "gzip"])
+def test_read_limited_rejects_undeclared_size(server: _Server, encoding: str) -> None:
+    body = b"x" * 50_000
+    headers = {"Content-Type": "image/png", "Transfer-Encoding": "chunked"}
+    if encoding:
+        headers["Content-Encoding"] = encoding
+        body = gzip.compress(body)
+    server.routes["/chunked"] = (200, headers, body)
     with pytest.raises(ResponseTooLargeError, match="body larger"):
-        read_limited(r, 1000)
+        _download(server.url("/chunked"))
+
+
+# ---------------------------------------------------------------------------
+# Time limit
+# ---------------------------------------------------------------------------
+
+_OK = b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n"
+_CHUNKED = _OK + b"Transfer-Encoding: chunked\r\n\r\n"
+
+
+@pytest.fixture
+def slow_server() -> Iterator[Callable[[bytes, bytes], int]]:
+    """Starts servers that send *start*, then *piece* every 50 ms without end."""
+    stop = threading.Event()
+    listeners: list[socket.socket] = []
+
+    def start_server(start: bytes, piece: bytes) -> int:
+        listener = socket.create_server(("127.0.0.1", 0))
+        listeners.append(listener)
+
+        def answer(conn: socket.socket) -> None:
+            with conn:
+                try:
+                    conn.recv(65536)
+                    conn.sendall(start)
+                    while not stop.wait(0.05):
+                        conn.sendall(piece)
+                except OSError:
+                    pass  # client gave up, as it should
+
+        def accept() -> None:
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    return
+                threading.Thread(target=answer, args=(conn,), daemon=True).start()
+
+        threading.Thread(target=accept, daemon=True).start()
+        return listener.getsockname()[1]
+
+    yield start_server
+    stop.set()
+    for listener in listeners:
+        listener.close()
+
+
+@pytest.mark.parametrize(
+    ("scheme", "start", "piece"),
+    [
+        pytest.param("https", b"\x16\x03\x03\x40\x00\x02\x00\x3f\xfc", b"a", id="tls"),
+        pytest.param("http", b"", b"HTTP/1.1 100 Continue\r\n\r\n", id="interim"),
+        pytest.param("http", _OK + b"X-Long: ", b"a", id="headers"),
+        pytest.param("http", _OK + b"\r\n", b"a", id="body"),
+        pytest.param("http", _CHUNKED + b"5;x=", b"a", id="chunk-size"),
+        pytest.param("http", _CHUNKED + b"1\r\na\r\n0\r\n", b"A: b\r\n", id="trailers"),
+        pytest.param(
+            "http",
+            _OK
+            + b"Content-Encoding: gzip\r\n\r\n"
+            + b"\x1f\x8b\x08\x08\x00\x00\x00\x00\x00\x03",
+            b"a",
+            id="gzip-header",
+        ),
+    ],
+)
+def test_time_limit_covers_every_part_of_a_response(
+    slow_server: Callable[[bytes, bytes], int], scheme: str, start: bytes, piece: bytes
+) -> None:
+    port = slow_server(start, piece)
+    started = time.monotonic()
+    with pytest.raises(ResponseTooSlowError):
+        _download(f"{scheme}://127.0.0.1:{port}/", max_bytes=10**6, max_seconds=0.5)
+    assert time.monotonic() - started < 3
+
+
+def test_slow_redirect_body_does_not_delay_the_redirect(
+    server: _Server, slow_server: Callable[[bytes, bytes], int]
+) -> None:
+    server.routes["/final"] = (200, {"Content-Type": "image/png"}, b"ok")
+    location = server.url("/final").encode()
+    port = slow_server(
+        b"HTTP/1.1 302 Found\r\nContent-Length: 60000\r\nLocation: "
+        + location
+        + b"\r\n\r\n",
+        b"a",
+    )
+    started = time.monotonic()
+    assert _download(f"http://127.0.0.1:{port}/") == b"ok"
+    assert time.monotonic() - started < 3
+
+
+def test_time_limit_counts_all_requests_of_a_session(server: _Server) -> None:
+    server.routes["/a"] = (200, {"Content-Type": "image/png"}, b"ok")
+    with GuardedSession(allowed_hosts=["127.0.0.1"], max_seconds=0.3) as session:
+        assert session.get(server.url("/a"), timeout=5).content == b"ok"
+        time.sleep(0.5)
+        with pytest.raises(ResponseTooSlowError):
+            session.get(server.url("/a"), timeout=5)
+
+
+def test_closing_a_session_stops_its_timer(server: _Server) -> None:
+    server.routes["/a"] = (200, {"Content-Type": "image/png"}, b"ok")
+    before = threading.active_count()
+    for _ in range(5):
+        _download(server.url("/a"), max_seconds=60)
+    deadline = time.monotonic() + 5
+    while threading.active_count() > before and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert threading.active_count() <= before
 
 
 # ---------------------------------------------------------------------------
@@ -404,6 +501,15 @@ def _html_entity(tmp_path: Path, html: str) -> MagicMock:
     return entity
 
 
+def _allow_local_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    import worker.tasks as tasks
+
+    def session(max_seconds: float) -> GuardedSession:
+        return GuardedSession(allowed_hosts=["127.0.0.1"], max_seconds=max_seconds)
+
+    monkeypatch.setattr(tasks, "_image_session", session)
+
+
 def test_cleaning_skips_internal_image(tmp_path: Path, server: _Server) -> None:
     from worker.tasks import extract_images_from_html
 
@@ -418,9 +524,7 @@ def test_cleaning_image_type_and_size(
     import worker.tasks as tasks
 
     # Allow the local server so the content checks themselves can be tested.
-    monkeypatch.setattr(
-        tasks, "_HTML_IMAGE_SESSION", GuardedSession(allowed_hosts=["127.0.0.1"])
-    )
+    _allow_local_server(monkeypatch)
     monkeypatch.setattr(tasks, "MAX_HTML_IMAGE_BYTES", 1000)
     server.routes["/ok.png"] = (
         200,
@@ -446,9 +550,7 @@ def test_cleaning_sniffs_untyped_images(
 ) -> None:
     import worker.tasks as tasks
 
-    monkeypatch.setattr(
-        tasks, "_HTML_IMAGE_SESSION", GuardedSession(allowed_hosts=["127.0.0.1"])
-    )
+    _allow_local_server(monkeypatch)
     png = b"\x89PNG\r\n\x1a\n" + b"0" * 10
     jpeg = b"\xff\xd8\xff\xe0" + b"0" * 10
     server.routes["/s3.png"] = (200, {"Content-Type": "binary/octet-stream"}, png)
@@ -471,3 +573,35 @@ def test_cleaning_keeps_data_uri_images(tmp_path: Path) -> None:
     entity = _html_entity(tmp_path, '<img src="data:image/png;base64,iVBORw0KGgo=">')
     saved = extract_images_from_html(entity)
     assert len(saved) == 1
+
+
+def test_cleaning_skips_slow_image_and_keeps_the_next(
+    tmp_path: Path, server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import worker.tasks as tasks
+
+    _allow_local_server(monkeypatch)
+    monkeypatch.setattr(tasks, "MAX_HTML_IMAGE_SECONDS", 0.5)
+    server.drips["/slow.png"] = 0.05
+    server.routes["/ok.png"] = (200, {"Content-Type": "image/png"}, b"\x89PNG")
+    html = "".join(f'<img src="{server.url(p)}">' for p in ("/slow.png", "/ok.png"))
+    saved = tasks.extract_images_from_html(_html_entity(tmp_path, html))
+    assert [p.name for p in saved] == ["image_001.png"]
+
+
+def test_cleaning_limits_download_time_per_page(
+    tmp_path: Path, server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import worker.tasks as tasks
+
+    _allow_local_server(monkeypatch)
+    monkeypatch.setattr(tasks, "MAX_HTML_PAGE_IMAGES_SECONDS", 0.5)
+    server.drips["/slow.png"] = 0.05
+    server.routes["/late.png"] = (200, {"Content-Type": "image/png"}, b"\x89PNG")
+    html = (
+        "".join(f'<img src="{server.url(p)}">' for p in ("/slow.png", "/late.png"))
+        + '<img src="data:image/png;base64,iVBORw0KGgo=">'
+    )
+    saved = tasks.extract_images_from_html(_html_entity(tmp_path, html))
+    assert [p.name for p in saved] == ["image_002.png"]
+    assert server.hits == ["/slow.png"]

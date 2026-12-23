@@ -12,15 +12,20 @@ Proxy settings from the environment (HTTP(S)_PROXY, NO_PROXY) are ignored:
 a proxy resolves names itself, so neither the address check nor point 3 would
 protect a proxied request against DNS rebinding.
 
-Redirect response bodies are read only up to MAX_REDIRECT_BODY_BYTES; requests
-would otherwise read each one whole into memory before following it.
+Redirect response bodies are never read; requests would otherwise read each one
+whole into memory before following it.
+
+With ``max_seconds`` the session has one time limit for everything it does. The
+``timeout`` of a request only limits each single wait for data, so on its own it
+does not bound how long a response takes.
 """
 
 from __future__ import annotations
 
 import socket
-import time
+import threading
 from collections.abc import Iterable
+from typing import Any
 from urllib.parse import urljoin
 
 import requests
@@ -31,9 +36,6 @@ from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from netguard import BlockedDestinationError, check_url, is_public_ip, normalize_host
 
 DEFAULT_MAX_REDIRECTS = 3
-# A redirect body carries nothing we use; past this size the connection is
-# dropped instead of read to the end.
-MAX_REDIRECT_BODY_BYTES = 64 * 1024
 
 
 class ResponseTooLargeError(ValueError):
@@ -41,7 +43,56 @@ class ResponseTooLargeError(ValueError):
 
 
 class ResponseTooSlowError(TimeoutError):
-    """Reading the response body took longer than the caller allows."""
+    """The session's time limit ran out before the response was complete."""
+
+
+class _Deadline:
+    """Shuts down every watched connection once *seconds* have passed.
+
+    A shutdown ends a read that is already waiting, wherever it is: TLS
+    handshake, response headers, chunk sizes or body. Checking the clock
+    between reads cannot do that.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self.expired = False
+        self._lock = threading.Lock()
+        self._handles: list[socket.socket] = []
+        self._timer = threading.Timer(seconds, self._expire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def watch(self, sock: socket.socket) -> None:
+        # A duplicate, because wrapping a socket in TLS detaches the original.
+        # Shutting the duplicate down shuts down the connection itself.
+        handle = sock.dup()
+        with self._lock:
+            self._handles.append(handle)
+            if self.expired:
+                _shutdown(handle)
+
+    def _expire(self) -> None:
+        with self._lock:
+            # Set first: a reader sees a shutdown as the end of the body, and
+            # must be able to tell that the body was cut off.
+            self.expired = True
+            for handle in self._handles:
+                _shutdown(handle)
+
+    def close(self) -> None:
+        self._timer.cancel()
+        with self._lock:
+            for handle in self._handles:
+                handle.close()
+            self._handles.clear()
+
+
+def _shutdown(sock: socket.socket) -> None:
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass  # already closed by the other side
 
 
 def _check_peer(sock: socket.socket, host: str, allowed_hosts: frozenset[str]) -> None:
@@ -61,17 +112,23 @@ def _check_peer(sock: socket.socket, host: str, allowed_hosts: frozenset[str]) -
         )
 
 
-def _pool_classes(allowed_hosts: frozenset[str]) -> dict[str, type]:
+def _pool_classes(
+    allowed_hosts: frozenset[str], deadline: _Deadline | None
+) -> dict[str, type]:
     class Conn(HTTPConnection):
         def _new_conn(self) -> socket.socket:
             sock = super()._new_conn()
             _check_peer(sock, self.host, allowed_hosts)
+            if deadline is not None:
+                deadline.watch(sock)
             return sock
 
     class TLSConn(HTTPSConnection):
         def _new_conn(self) -> socket.socket:
             sock = super()._new_conn()
             _check_peer(sock, self.host, allowed_hosts)
+            if deadline is not None:
+                deadline.watch(sock)
             return sock
 
     # pyright does not match these classes against urllib3's BaseHTTP(S)Connection
@@ -90,8 +147,14 @@ class GuardedAdapter(HTTPAdapter):
 
     __attrs__ = [*HTTPAdapter.__attrs__, "allowed_hosts"]
 
-    def __init__(self, allowed_hosts: Iterable[str] = ()) -> None:
+    # Not in __attrs__: a running time limit cannot be copied to another process.
+    _deadline: _Deadline | None = None
+
+    def __init__(
+        self, allowed_hosts: Iterable[str] = (), deadline: _Deadline | None = None
+    ) -> None:
         self.allowed_hosts = frozenset(normalize_host(h) for h in allowed_hosts)
+        self._deadline = deadline
         super().__init__()
 
     def init_poolmanager(
@@ -102,7 +165,9 @@ class GuardedAdapter(HTTPAdapter):
         **pool_kwargs: object,
     ) -> None:
         super().init_poolmanager(connections, maxsize, block, **pool_kwargs)
-        self.poolmanager.pool_classes_by_scheme = _pool_classes(self.allowed_hosts)
+        self.poolmanager.pool_classes_by_scheme = _pool_classes(
+            self.allowed_hosts, self._deadline
+        )
 
 
 class GuardedSession(requests.Session):
@@ -115,18 +180,26 @@ class GuardedSession(requests.Session):
 
     Environment proxy settings are not used (``trust_env`` is False), and with
     them .netrc credentials and REQUESTS_CA_BUNDLE are not read either.
+
+    *max_seconds* counts from the creation of the session and covers all its
+    requests, redirects and body reads together, so use a new session for each
+    download and close it afterwards. When the time is up, ResponseTooSlowError
+    is raised. Only looking up and connecting to a host are not cut short; the
+    connect timeout limits each connection attempt.
     """
 
     def __init__(
         self,
         allowed_hosts: Iterable[str] = (),
         max_redirects: int = DEFAULT_MAX_REDIRECTS,
+        max_seconds: float | None = None,
     ) -> None:
         super().__init__()
         self.trust_env = False
         self.allowed_hosts = frozenset(normalize_host(h) for h in allowed_hosts)
         self.max_redirects = max_redirects
-        adapter = GuardedAdapter(self.allowed_hosts)
+        self._deadline = None if max_seconds is None else _Deadline(max_seconds)
+        adapter = GuardedAdapter(self.allowed_hosts, self._deadline)
         self.mount("http://", adapter)
         self.mount("https://", adapter)
 
@@ -139,58 +212,72 @@ class GuardedSession(requests.Session):
         target = super().get_redirect_target(resp)
         if target:
             check_url(urljoin(resp.url, target), self.allowed_hosts)
-            _drain_redirect_body(resp)
+            _discard_body(resp)
         return target
 
+    def request(
+        self,
+        *args: Any,  # noqa: ANN401
+        **kwargs: Any,  # noqa: ANN401
+    ) -> requests.Response:
+        try:
+            response = super().request(*args, **kwargs)
+        except BlockedDestinationError:
+            raise
+        except Exception as e:
+            self._check_time(e)
+            raise
+        self._check_time()
+        return response
 
-def _drain_redirect_body(resp: requests.Response) -> None:
-    """Read a redirect body only up to MAX_REDIRECT_BODY_BYTES.
+    def read_limited(self, response: requests.Response, max_bytes: int) -> bytes:
+        """Read the body of a ``stream=True`` response, at most *max_bytes*.
+
+        Raises ResponseTooLargeError as soon as the declared or the received
+        size goes over the limit, and ResponseTooSlowError if the session's
+        time ran out. The response is closed in every case.
+        """
+        with response:
+            declared = response.headers.get("Content-Length")
+            if declared and declared.isdigit() and int(declared) > max_bytes:
+                raise ResponseTooLargeError(f"Content-Length {declared} > {max_bytes}")
+            body = bytearray()
+            try:
+                # read1 returns b"" only at the end of the body.
+                while chunk := response.raw.read1(64 * 1024, decode_content=True):
+                    body += chunk
+                    if len(body) > max_bytes:
+                        raise ResponseTooLargeError(
+                            f"body larger than {max_bytes} bytes"
+                        )
+            except ResponseTooLargeError:
+                raise
+            except Exception as e:
+                self._check_time(e)
+                raise
+            self._check_time()
+            return bytes(body)
+
+    def close(self) -> None:
+        super().close()
+        if self._deadline is not None:
+            self._deadline.close()
+
+    def _check_time(self, cause: Exception | None = None) -> None:
+        if self._deadline is not None and self._deadline.expired:
+            raise ResponseTooSlowError(
+                f"not finished within {self._deadline.seconds:g} s"
+            ) from cause
+
+
+def _discard_body(resp: requests.Response) -> None:
+    """Close *resp* without reading its body.
 
     requests reads ``resp.content`` of every redirect before following it.
     Filling ``_content`` here means that read finds the body already consumed.
-    A body over the limit is discarded and its connection closed, not reused.
     """
     if resp._content_consumed:  # pyright: ignore[reportAttributeAccessIssue]
         return
-    body = resp.raw.read(MAX_REDIRECT_BODY_BYTES + 1, decode_content=False)
-    if len(body) > MAX_REDIRECT_BODY_BYTES:
-        resp.raw.close()
-        body = b""
-    resp._content = body
+    resp.raw.close()
+    resp._content = b""
     resp._content_consumed = True  # pyright: ignore[reportAttributeAccessIssue]
-
-
-def read_limited(
-    response: requests.Response,
-    max_bytes: int,
-    max_seconds: float | None = None,
-) -> bytes:
-    """Read the body of a ``stream=True`` response, at most *max_bytes*.
-
-    Raises ResponseTooLargeError as soon as the declared or the received size
-    goes over the limit, and ResponseTooSlowError once reading has taken more
-    than *max_seconds* in total. The request's ``timeout`` only limits each
-    single read, so without *max_seconds* a server sending a byte at a time
-    could hold the caller indefinitely. A read already waiting when the time
-    runs out can still take up to that per-read timeout. The response is
-    closed in every case.
-    """
-    deadline = None if max_seconds is None else time.monotonic() + max_seconds
-    with response:
-        declared = response.headers.get("Content-Length")
-        if declared and declared.isdigit() and int(declared) > max_bytes:
-            raise ResponseTooLargeError(f"Content-Length {declared} > {max_bytes}")
-        body = bytearray()
-        while True:
-            if deadline is not None and time.monotonic() > deadline:
-                raise ResponseTooSlowError(f"body not read within {max_seconds} s")
-            # read1 returns what one network read delivers (b"" only at the
-            # end), so the deadline is checked between small reads. iter_content
-            # would block until a full chunk arrived.
-            chunk = response.raw.read1(64 * 1024, decode_content=True)
-            if not chunk:
-                break
-            body += chunk
-            if len(body) > max_bytes:
-                raise ResponseTooLargeError(f"body larger than {max_bytes} bytes")
-        return bytes(body)
