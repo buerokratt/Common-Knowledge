@@ -4,7 +4,7 @@
         "id": "{{getUuid @root}}",
         "content_type": "{{this.contentType}}",
         "size": {{this.size}},
-        "name": "{{this.name}}"
+        "name": "{{{escapeQuotes this.name}}}"
     }{{#unless @last}},{{/unless}}
     {{/each}}
 ]

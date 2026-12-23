@@ -2,9 +2,9 @@
     {{#each files}}
     {
         "base_id": "{{this.base_id}}",
-        "file_name": "{{this.file_name}}",
+        "file_name": "{{{escapeQuotes this.file_name}}}",
         "subsector": "{{this.subsector}}",
-        "original_data_url": "uploads/scrapped-data/{{@root.agency_id}}/{{@root.source_id}}/{{this.base_id}}/{{this.file_name}}",
+        "original_data_url": "uploads/scrapped-data/{{@root.agency_id}}/{{@root.source_id}}/{{this.base_id}}/{{{escapeQuotes this.file_name}}}",
         "file_size": {{this.file_size}},
         "uploaded_by": "{{@root.uploaded_by}}"
     }{{#unless @last}},{{/unless}}

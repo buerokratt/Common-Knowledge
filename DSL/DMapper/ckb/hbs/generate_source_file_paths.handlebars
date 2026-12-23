@@ -2,7 +2,7 @@
   "files": [
     {{#each files}}
     {
-      "path": "uploads/scrapped-data/{{../agencyId}}/{{../sourceId}}/{{this.id}}/{{this.name}}",
+      "path": "uploads/scrapped-data/{{../agencyId}}/{{../sourceId}}/{{this.id}}/{{{escapeQuotes this.name}}}",
       "content_type": "{{this.contentType}}",
       "content_length": {{this.size}}
     }{{#unless @last}},{{/unless}}
@@ -11,9 +11,9 @@
   "file_metadata": [
     {{#each files}}
     {
-      "path": "uploads/scrapped-data/{{../agencyId}}/{{../sourceId}}/{{this.id}}/{{this.name}}",
+      "path": "uploads/scrapped-data/{{../agencyId}}/{{../sourceId}}/{{this.id}}/{{{escapeQuotes this.name}}}",
       "source_file_id": "{{this.id}}",
-      "file_name": "{{this.name}}",
+      "file_name": "{{{escapeQuotes this.name}}}",
       "content_type": "{{this.contentType}}"
     }{{#unless @last}},{{/unless}}
     {{/each}}
