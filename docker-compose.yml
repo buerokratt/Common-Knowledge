@@ -527,6 +527,9 @@ services:
       - S3_ENDPOINT_URL=${S3_ENDPOINT_URL}
       # "true" accepts invalid HTTPS certificates; see scrapper/README.md.
       - SCRAPPER_IGNORE_HTTPS_ERRORS=${SCRAPPER_IGNORE_HTTPS_ERRORS:-false}
+      # For object storage with a private CA. Not named SSL_CERT_FILE outside, as
+      # that may be set on the host to a path the container does not have.
+      - SSL_CERT_FILE=${SCRAPPER_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}
     depends_on:
       - rabbit-scrapper
     networks:

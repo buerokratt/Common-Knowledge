@@ -109,12 +109,27 @@ def test_content_blocked_by_an_invalid_certificate_is_reported() -> None:
     page = "http://SITE/needs-script?TLS_SITE"
     result = crawl("pages", page)
     assert "shell" in bodies(result)
-    assert len(result["errors"]) == 1  # one host
+    assert len(result["errors"]) == 1  # one page
     assert "invalid certificate" in result["errors"][0]
 
     result = crawl("pages", page, ignore_https_errors="true")
     assert "from script" in bodies(result)
     assert result["errors"] == []
+
+
+def test_incomplete_pages_do_not_replace_stored_content() -> None:
+    incomplete = ["http://SITE/needs-script?TLS_SITE"] * 21
+    result = crawl("entire", *incomplete, "http://SITE/last", hash="old")
+    # Unlike pages that fail, they do not end the run.
+    assert [item["id"] for item in result["items"]] == ["21"]
+    assert result["statuses"] == [[str(i), "finished"] for i in range(21)]
+
+
+def test_direct_download_fallback_follows_the_certificate_setting() -> None:
+    # An empty 204 leads to the fallback.
+    result = crawl("pages", "https://TLS_SITE/no-content", ignore_https_errors="true")
+    assert result["errors"] == []
+    assert result["site"] == ["/no-content", "/no-content"]
 
 
 def test_robots_txt_is_read_whatever_the_certificate() -> None:

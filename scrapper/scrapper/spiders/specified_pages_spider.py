@@ -147,6 +147,13 @@ class SpecifiedPagesSpider(BaseSpider):
                 )
                 continue
 
+            if response.meta.get("content_incomplete") and source_file.hash:
+                # Not a failure in a row: the site works, a part of the page
+                # does not, and other pages may be complete.
+                self.logger.warning(f"Keeping the stored content of {request.url}")
+                self.settle_failed_file(request)
+                continue
+
             yield obj
 
         if response.meta.get("content_lost"):

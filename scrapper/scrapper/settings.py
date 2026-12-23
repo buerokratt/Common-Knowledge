@@ -79,7 +79,8 @@ S3_ENDPOINT_URL = os.environ.get("S3_ENDPOINT_URL", "")
 DOWNLOAD_DELAY = 0.2
 
 # Off by default: a site with an invalid certificate is not fetched. Turning it
-# on accepts any certificate, in the browser and in plain downloads.
+# on accepts any certificate, in the browser and in plain downloads
+# (but not for the eesti.ee API, which is a fixed address).
 SCRAPPER_IGNORE_HTTPS_ERRORS = (
     os.environ.get("SCRAPPER_IGNORE_HTTPS_ERRORS", "").strip().lower() == "true"
 )

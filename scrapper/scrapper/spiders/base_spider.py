@@ -5,6 +5,7 @@ import contextlib
 from collections.abc import Iterable
 from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
+from weakref import WeakSet
 
 import requests
 from bs4 import BeautifulSoup
@@ -43,7 +44,7 @@ class BaseSpider(Spider):
 
         self.ua = UserAgent(platforms="desktop")
         self.report_id = None
-        self.reported_certificate_hosts: set[str] = set()
+        self.incomplete_pages: WeakSet[Page] = WeakSet()
 
         task = kwargs.get("task")
         if isinstance(task, BaseObject):
@@ -83,7 +84,7 @@ class BaseSpider(Spider):
         }
 
     def report_blocked_content(self, request: PlaywrightRequest) -> None:
-        """Report, once per host, page content lost to an invalid certificate.
+        """Note, once per page, content lost to an invalid certificate.
 
         The page itself still loads, so nothing else shows that it is incomplete.
         """
@@ -92,21 +93,21 @@ class BaseSpider(Spider):
             or request.resource_type not in CONTENT_RESOURCES
         ):
             return
-        if request.is_navigation_request():
-            try:
-                if request.frame.parent_frame is None:
-                    return  # the page itself, which fails and is reported as such
-            except PlaywrightError:
-                return  # the page itself, before it has a frame
-        host = urlsplit(request.url).netloc
-        if host in self.reported_certificate_hosts:
+        try:
+            frame = request.frame
+            page = frame.page
+        except PlaywrightError:
+            return  # the page itself, before it has a frame
+        if request.is_navigation_request() and frame.parent_frame is None:
+            return  # the page itself, which fails and is reported as such
+        if page in self.incomplete_pages:
             return
-        self.reported_certificate_hosts.add(host)
+        self.incomplete_pages.add(page)
         self.log_error_to_source_run_page(
-            request.url,
+            page.url,
             "scrapper",
-            "Part of a page was not loaded because of an invalid certificate, "
-            "its content may be incomplete",
+            f"Content from {urlsplit(request.url).netloc} was not loaded because of "
+            "an invalid certificate, the page may be incomplete",
         )
 
     def get_headers(self) -> dict:
@@ -251,6 +252,8 @@ class BaseSpider(Spider):
                             "The page moved to an address that cannot be loaded",
                         )
                         return
+                    if page in self.incomplete_pages:
+                        response.meta["content_incomplete"] = True
                     if page.url == "about:blank":
                         # A download: the content is in the response only.
                         title, rendered_html = response.url, None

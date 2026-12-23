@@ -261,6 +261,15 @@ def resolve(host: str, port: int) -> list[str]:
 netguard.is_public_ip = is_public_ip
 outbound.is_public_ip = is_public_ip
 netguard.resolve = resolve
+netguard.http.is_public_ip = is_public_ip
+real_getaddrinfo = socket.getaddrinfo
+
+
+def getaddrinfo(host: str, *args: object, **kwargs: object) -> list:
+    return real_getaddrinfo(HOSTS.get(host, [host])[0], *args, **kwargs)  # type: ignore[arg-type]
+
+
+socket.getaddrinfo = getaddrinfo  # for the direct download fallback
 socket.gethostbyname = lambda host: resolve(host, 80)[0]
 outbound.RESOLVE_RETRY_SECONDS = 0.1
 

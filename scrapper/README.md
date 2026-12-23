@@ -168,8 +168,8 @@ Service endpoints are read from the repo-root `constants.ini` (shared with Ruute
 - `CELERY_BROKER_URL`: Celery broker URL for task queue
 - `CELERY_RESULT_BACKEND`: Celery result backend URL
 - `S3_ENDPOINT_URL` (scrapper-celery): the object storage uploaded files are fetched from, same value as for file-processing. The scrapper only connects to public addresses; this host and port is the one exception, and only for uploaded files. If the storage is not public and this is not set, scraping uploaded files fails.
-- `SCRAPPER_IGNORE_HTTPS_ERRORS` (scrapper-celery): `true` accepts invalid HTTPS certificates, for every site and for the object storage. Default `false`: such a page fails like any other page that cannot be loaded, and content from an earlier run is kept. Only for sites whose certificate cannot be fixed.
-- `SSL_CERT_FILE` (scrapper-celery): only needed if the object storage uses HTTPS with a certificate from a private CA. Path to that CA's certificate (PEM) in the container; it is used for uploaded files only.
+- `SCRAPPER_IGNORE_HTTPS_ERRORS` (scrapper-celery): `true` accepts invalid HTTPS certificates, for every site and for the object storage, but not for the eesti.ee API. Default `false`: such a page fails like any other page that cannot be loaded, and content from an earlier run is kept. Only for sites whose certificate cannot be fixed.
+- `SSL_CERT_FILE` (scrapper-celery): only needed if the object storage uses HTTPS with a certificate from a private CA. Path to that CA's certificate (PEM) in the container; it is used for uploaded files only. Mount the file with `scrapperCelery.extraVolumes` and `extraVolumeMounts` in Helm, or a volume in docker-compose, where the path is set as `SCRAPPER_CA_FILE` in `.env`.
 
 ## Outbound Requests
 
@@ -177,7 +177,7 @@ The scrapper only fetches from public addresses, see `scrapper/outbound.py`. A U
 
 `robots.txt` is obeyed when a site is searched for pages (sitemap collection). It is not checked for pages an administrator listed, for uploaded files, or when stored pages are refreshed.
 
-If part of a page (a script, a request or a frame) comes from a host with an invalid certificate, the page is stored without it and the source run page says so.
+If part of a page (a script, a request or a frame) comes from a host with an invalid certificate, the source run page says so. Content stored by an earlier run is kept; a page without any is stored as it is. A page that always loads such a part is therefore not updated until the certificate is fixed.
 
 ## Tests
 

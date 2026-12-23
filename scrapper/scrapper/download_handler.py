@@ -16,9 +16,10 @@ DIRECT_DOWNLOAD_MAX_REDIRECTS = 10
 DIRECT_DOWNLOAD_MAX_SECONDS = 300
 
 
-def direct_download(request: Request, max_bytes: int) -> Response:
+def direct_download(request: Request, max_bytes: int, verify: bool = True) -> Response:
     """Download *request* without a browser. Blocking."""
     with GuardedSession(max_redirects=DIRECT_DOWNLOAD_MAX_REDIRECTS) as session:
+        session.verify = verify
         response = session.get(
             request.url,
             headers=cast(dict[str, str], request.headers.to_unicode_dict()),
@@ -126,6 +127,9 @@ class DownloadHandler(ScrapyPlaywrightDownloadHandler):
                         direct_download,
                         request,
                         self.crawler.settings.getint("DOWNLOAD_MAXSIZE"),
+                        not self.crawler.settings.getbool(
+                            "SCRAPPER_IGNORE_HTTPS_ERRORS"
+                        ),
                     )
                     spider.logger.info(
                         f"Direct HTTP download completed: {request.url} ({len(response.body)} bytes)"
