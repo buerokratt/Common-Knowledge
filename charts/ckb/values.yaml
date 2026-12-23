@@ -106,6 +106,18 @@ fileProcessing:
       value: ""
     - name: SOURCE_PATH
       value: "/app/data"
+    # The only other folder local paths may point into
+    - name: SCRAPED_DIRECTORY
+      value: "/scrapped-data"
+    # FastAPI /docs, /redoc, /openapi.json; keep off in production
+    - name: ENABLE_API_DOCS
+      value: "false"
+    # Largest upload a signed URL is issued for (bytes); the size is signed into the URL
+    - name: MAX_UPLOAD_BYTES
+      value: "31457280"
+    # Free temp disk kept on top of the archive the zip job writes (bytes)
+    - name: ZIP_DISK_HEADROOM_BYTES
+      value: "67108864"
     - name: S3_PRESIGNED_URL_EXPIRATION
       value: "604800"
     - name: S3_UPLOAD_URL_EXPIRATION
@@ -118,8 +130,16 @@ fileProcessing:
       value: "60"
     - name: MAX_TASK_AGE_HOURS
       value: "24"
+  # Pod-level securityContext. The image runs as UID/GID 10001; fsGroup
+  # makes the files/logs PVCs writable for it.
+  podSecurityContext:
+    fsGroup: 10001
+  # Liveness/readiness on GET /health, which only images built from this change
+  # serve. Turn on together with the file-processing image bump; on an older
+  # image the probes fail and the pod restarts.
   probes:
-    path: /docs
+    enabled: false
+    path: /health
     initialDelaySeconds: 40
     periodSeconds: 30
     timeoutSeconds: 10

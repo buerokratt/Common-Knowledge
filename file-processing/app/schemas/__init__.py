@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List, Dict
 from enum import Enum
 from datetime import datetime
@@ -60,6 +60,9 @@ class UploadTaskStatusResponse(BaseModel):
 class FileUploadInfo(BaseModel):
     path: str
     content_type: str = "application/octet-stream"
+    # Exact size in bytes of the file that will be uploaded. Required: it is
+    # signed into the URL, so the store accepts only an upload of that size.
+    content_length: Optional[int] = Field(default=None, ge=0)
 
 
 class UploadUrlRequest(BaseModel):

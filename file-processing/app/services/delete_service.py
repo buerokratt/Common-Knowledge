@@ -15,6 +15,7 @@ from app.schemas import (
     TaskStatus,
 )
 from app.services.blob_storage import storage_provider, BlobStorageError
+from app.services.safe_paths import validate_key
 
 logger = logging.getLogger(__name__)
 
@@ -61,14 +62,8 @@ def update_delete_task(task_id: str, **updates: object) -> None:
 def process_single_file_delete(file_item: BlobFileDeleteItem) -> BlobFileDeleteResult:
     """Process deletion of a single file."""
     try:
-        # Clean the s3_path - remove s3:// prefix if present
-        clean_s3_path = file_item.s3_path
-        if clean_s3_path.startswith("s3://"):
-            parts = clean_s3_path.replace("s3://", "").split("/", 1)
-            if len(parts) > 1:
-                clean_s3_path = parts[1]
-            else:
-                clean_s3_path = parts[0]
+        # Strip any s3://bucket/ prefix and refuse unsafe keys
+        clean_s3_path = validate_key(file_item.s3_path)
 
         # Check if source file exists
         if not storage_provider.file_exists(clean_s3_path):
@@ -106,14 +101,8 @@ def process_single_file_delete(file_item: BlobFileDeleteItem) -> BlobFileDeleteR
 def process_folder_delete(file_item: BlobFileDeleteItem) -> BlobFileDeleteResult:
     """Process deletion of a folder (all files within it)."""
     try:
-        # Clean the s3_path - remove s3:// prefix if present
-        clean_s3_path = file_item.s3_path
-        if clean_s3_path.startswith("s3://"):
-            parts = clean_s3_path.replace("s3://", "").split("/", 1)
-            if len(parts) > 1:
-                clean_s3_path = parts[1]
-            else:
-                clean_s3_path = parts[0]
+        # Strip any s3://bucket/ prefix and refuse unsafe keys
+        clean_s3_path = validate_key(file_item.s3_path)
 
         # Ensure path ends with / for proper folder handling
         if not clean_s3_path.endswith("/"):

@@ -3,7 +3,8 @@
     {
         "id": "{{getUuid @root}}",
         "content_type": "{{this.contentType}}",
-        "name": "{{this.name}}"
+        "size": {{this.size}},
+        "name": "{{{escapeQuotes this.name}}}"
     }{{#unless @last}},{{/unless}}
     {{/each}}
 ]

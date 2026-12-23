@@ -1,5 +1,5 @@
 [
     {{#each files}}
-    "{{this.name}}"{{#unless @last}},{{/unless}}
+    "{{{escapeQuotes this.name}}}"{{#unless @last}},{{/unless}}
     {{/each}}
 ]

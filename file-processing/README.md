@@ -56,6 +56,29 @@ file-processing/
 - `S3_BUCKET_NAME`: S3 bucket name
 - `S3_PRESIGNED_URL_EXPIRATION`: URL expiration time in seconds (default: 3600)
 - `SOURCE_PATH`: Source directory path (default: /source).
+- `SCRAPED_DIRECTORY`: The scraped-data volume shared with the scrapper and cleaning services (default: /scrapped-data).
+- `ENABLE_API_DOCS`: Serve `/docs`, `/redoc` and `/openapi.json` (default: false).
+- `MAX_UPLOAD_BYTES`: Largest file an upload URL is issued for (default: 31457280, 30 MiB, the GUI's limit).
+- `ZIP_DISK_HEADROOM_BYTES`: Free temporary disk the zip job keeps on top of the archive it writes (default: 67108864).
+- `LOG_FILE_PATH`, `LOG_MAX_BYTES`, `LOG_BACKUP_COUNT`: Where `app.log` is written and when it rotates (defaults: `app.log`, 10 MiB, 5 backups).
+
+### Keys and local paths
+
+- A storage key (`path`, `s3_path`, `file_path`, ...) may carry an `s3://bucket/` prefix. A key with an empty, `.` or `..` segment, a leading `/`, a backslash or a control character is refused with 400, or reported as a failed item in a batch.
+- A folder download writes each object under the target folder only. An object whose key would land outside it is reported as failed and is not written.
+- `local_path` (download/delete on the volume) is resolved inside `SOURCE_PATH`. The volume folder itself is never a target.
+- `source_file_path` (`/upload`, `/upload-sync`) must resolve inside `SOURCE_PATH` or `SCRAPED_DIRECTORY`. An absolute path under either is accepted as before.
+
+### Zip, move and upload size
+
+- The zip job (`/zip-and-upload`) streams each object from the store straight into the archive, one at a time; it no longer copies the whole folder to temporary disk first. Before writing it checks that the temp folder has room for the folder's size plus its largest object plus `ZIP_DISK_HEADROOM_BYTES`. If an object cannot be read, the job fails and uploads nothing. Entry names that are not plain relative paths are left out and listed in `error_message`.
+- `data_hash` in the zip result is the SHA-256 of the archive, as 64 lowercase hex characters. It was SHA-1 (40 characters) before; consumers compare it for equality only, so after this change every agency's hash changes once and is reported again.
+- A move is copy, then delete. The source is deleted only after the copy is confirmed complete (same size). A folder move copies every object first; a failure while copying removes the copies, and once deleting has started nothing is rolled back, so no object is lost and a retry moves what is left. A retried file move whose source is already gone and whose destination exists is reported as success.
+- Upload URLs carry the file's size, signed; see `POST /upload-urls`.
+
+### Health
+
+`GET /health` returns `{"status": "ok"}`; use it for liveness probes. `/docs` is off unless `ENABLE_API_DOCS` is set.
 
 ## API Endpoints
 
@@ -69,9 +92,20 @@ Generate presigned upload URLs for multiple blob paths.
 
 ```json
 {
-  "blob_paths": ["path1/file1.txt", "path2/file2.pdf"]
+  "files": [
+    {
+      "path": "uploads/scrapped-data/<agency>/<source>/<file>/report.pdf",
+      "content_type": "application/pdf",
+      "content_length": 13264
+    }
+  ],
+  "expires_in": 3600
 }
 ```
+
+`content_length` is the file's exact size in bytes and is required. It is signed
+into the URL (`content-length` is a signed header), so the store accepts only an
+upload of that size. A size above `MAX_UPLOAD_BYTES` is refused with 400.
 
 #### POST /upload
 
@@ -296,11 +330,13 @@ Get the status of a zip task.
 pip install -r requirements.txt
 
 
-# Start the application
+# Start the application (reload only for local development)
 uvicorn app.main:app --host 0.0.0.0 --port 8888 --reload
 ```
 
 ### Docker
+
+The image runs uvicorn without reload, as the non-root user `app` (UID/GID 10001). In Kubernetes, `fileProcessing.podSecurityContext.fsGroup: 10001` keeps the mounted volumes writable.
 
 ```bash
 # Build the image
