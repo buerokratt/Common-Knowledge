@@ -32,7 +32,6 @@ from netguard.http import (
     GuardedSession,
     ResponseTooLargeError,
     ResponseTooSlowError,
-    read_limited,
 )
 
 from api.config import settings, get_vault_secrets, VaultSecrets
@@ -2012,22 +2011,27 @@ def clean_plain_text(entity: EntityToClean) -> str:
 # Image extraction
 # ---------------------------------------------------------------------------
 
-# Shared HTTP session for HTML image downloads.
-# <img src> values come from scraped pages, so the session only reaches public
-# addresses: the start URL, every redirect hop and the address each connection
-# actually reached are checked (see netguard.http).
-_HTML_IMAGE_SESSION = GuardedSession()
-_HTML_IMAGE_SESSION.headers.update(
-    {
-        "User-Agent": "Mozilla/5.0 (compatible; CKB-Cleaner/1.0)",
-    }
-)
-
 # Images larger than this are skipped rather than read into memory.
 MAX_HTML_IMAGE_BYTES = 10 * 1024 * 1024
-# Total time allowed for reading one image body; the request timeout only
-# limits each single read.
+# Total time allowed for downloading one image, redirects included; the request
+# timeout only limits each single wait for data.
 MAX_HTML_IMAGE_SECONDS = 30
+# Total time allowed for downloading the images of one page. The images left
+# when it runs out are skipped; the page's text is cleaned as usual.
+MAX_HTML_PAGE_IMAGES_SECONDS = 300
+
+
+def _image_session(max_seconds: float) -> GuardedSession:
+    """HTTP session for downloading one image from HTML.
+
+    <img src> values come from scraped pages, so the session only reaches
+    public addresses: the start URL, every redirect hop and the address each
+    connection actually reached are checked (see netguard.http).
+    """
+    session = GuardedSession(max_seconds=max_seconds)
+    session.headers["User-Agent"] = "Mozilla/5.0 (compatible; CKB-Cleaner/1.0)"
+    return session
+
 
 # Content types that say nothing about the body. Object stores (S3, MinIO)
 # serve files uploaded without a type as octet-stream, so for these the
@@ -2078,6 +2082,8 @@ def extract_images_from_html(entity: EntityToClean) -> list[Path]:
       entity.url before downloading.
     - Any individual download failure is logged and skipped so one bad
       image does not abort the whole job.
+    - Downloads stop after MAX_HTML_PAGE_IMAGES_SECONDS; data-URI images are
+      still saved.
     """
     with entity.file_path.open("r", encoding="utf-8", errors="replace") as f:
         html = f.read()
@@ -2085,6 +2091,8 @@ def extract_images_from_html(entity: EntityToClean) -> list[Path]:
     soup = BeautifulSoup(html, "lxml")
     images_dir = _images_dir(entity)
     saved: list[Path] = []
+    downloads_end = time.monotonic() + MAX_HTML_PAGE_IMAGES_SECONDS
+    out_of_time = 0
 
     for idx, img_tag in enumerate(soup.find_all("img", src=True)):
         if not isinstance(img_tag, Tag):
@@ -2117,8 +2125,16 @@ def extract_images_from_html(entity: EntityToClean) -> list[Path]:
         if not full_url.startswith("http"):
             continue
 
+        seconds_left = downloads_end - time.monotonic()
+        if seconds_left <= 0:
+            out_of_time += 1
+            continue
+
         try:
-            with _HTML_IMAGE_SESSION.get(full_url, timeout=15, stream=True) as r:
+            with (
+                _image_session(min(MAX_HTML_IMAGE_SECONDS, seconds_left)) as session,
+                session.get(full_url, timeout=15, stream=True) as r,
+            ):
                 r.raise_for_status()
                 content_type = (
                     r.headers.get("Content-Type", "").split(";")[0].strip().lower()
@@ -2132,7 +2148,7 @@ def extract_images_from_html(entity: EntityToClean) -> list[Path]:
                         f"(Content-Type {content_type!r})"
                     )
                     continue
-                body = read_limited(r, MAX_HTML_IMAGE_BYTES, MAX_HTML_IMAGE_SECONDS)
+                body = session.read_limited(r, MAX_HTML_IMAGE_BYTES)
             if not content_type.startswith("image/"):
                 sniffed = _sniff_image_type(body)
                 if sniffed is None:
@@ -2154,6 +2170,11 @@ def extract_images_from_html(entity: EntityToClean) -> list[Path]:
         except Exception as e:
             logger.warning(f"[images/html] download failed for {full_url}: {e}")
 
+    if out_of_time:
+        logger.warning(
+            f"[images/html] skipped {out_of_time} image(s) in {entity.file_path}: "
+            f"the page's {MAX_HTML_PAGE_IMAGES_SECONDS} s for downloads ran out"
+        )
     logger.info(
         f"[images/html] extracted {len(saved)} image(s) from {entity.file_path}"
     )

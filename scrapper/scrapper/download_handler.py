@@ -7,7 +7,7 @@ from scrapy.http import HtmlResponse, Response
 from scrapy_playwright.handler import ScrapyPlaywrightDownloadHandler
 
 from netguard import BlockedDestinationError
-from netguard.http import GuardedSession, ResponseTooSlowError, read_limited
+from netguard.http import GuardedSession, ResponseTooSlowError
 from scrapper.outbound import DestinationRefusedError, guarded_launch_options
 
 
@@ -18,7 +18,10 @@ DIRECT_DOWNLOAD_MAX_SECONDS = 300
 
 def direct_download(request: Request, max_bytes: int, verify: bool = True) -> Response:
     """Download *request* without a browser. Blocking."""
-    with GuardedSession(max_redirects=DIRECT_DOWNLOAD_MAX_REDIRECTS) as session:
+    with GuardedSession(
+        max_redirects=DIRECT_DOWNLOAD_MAX_REDIRECTS,
+        max_seconds=DIRECT_DOWNLOAD_MAX_SECONDS,
+    ) as session:
         session.verify = verify
         response = session.get(
             request.url,
@@ -28,7 +31,7 @@ def direct_download(request: Request, max_bytes: int, verify: bool = True) -> Re
         )
         with response:
             response.raise_for_status()
-            body = read_limited(response, max_bytes, DIRECT_DOWNLOAD_MAX_SECONDS)
+            body = session.read_limited(response, max_bytes)
     # The body is already decoded; Scrapy would try to decompress it again.
     headers = {
         name: value
