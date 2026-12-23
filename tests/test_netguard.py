@@ -475,6 +475,64 @@ def test_time_limit_counts_all_requests_of_a_session(server: _Server) -> None:
             session.get(server.url("/a"), timeout=5)
 
 
+def test_time_limit_covers_connecting_to_every_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tried: list[str] = []
+
+    def connect_without_answer(self: socket.socket, address: tuple[str, int]) -> None:
+        tried.append(address[0])
+        time.sleep(self.gettimeout() or 0)
+        raise TimeoutError("timed out")
+
+    def many_addresses(host: str, port: int, *args: object, **kw: object) -> object:
+        if host != "many.example":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (host, port))]
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (f"10.0.0.{i}", port))
+            for i in range(1, 101)
+        ]
+
+    monkeypatch.setattr(socket.socket, "connect", connect_without_answer)
+    monkeypatch.setattr(socket, "getaddrinfo", many_addresses)
+    started = time.monotonic()
+    with (
+        GuardedSession(allowed_hosts=["many.example"], max_seconds=0.5) as session,
+        pytest.raises(ResponseTooSlowError),
+    ):
+        session.get("http://many.example/", timeout=0.2)
+    assert time.monotonic() - started < 2
+    assert tried == ["10.0.0.1", "10.0.0.2", "10.0.0.3"]
+
+
+def test_time_limit_still_tries_the_next_address(
+    server: _Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server.routes["/a"] = (200, {"Content-Type": "image/png"}, b"ok")
+    real = socket.getaddrinfo
+
+    def two_addresses(host: str, port: int, *args: object, **kw: object) -> object:
+        if host != "two.example":
+            return real(host, port, *args, **kw)  # type: ignore[arg-type]
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))
+            for address in ("127.0.0.2", "127.0.0.1")  # nothing listens on .2
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", two_addresses)
+    with GuardedSession(allowed_hosts=["two.example"], max_seconds=10) as session:
+        url = server.url("/a", host="two.example")
+        assert session.get(url, timeout=5).content == b"ok"
+
+
+def test_no_connection_after_the_time_limit(server: _Server) -> None:
+    with GuardedSession(allowed_hosts=["127.0.0.1"], max_seconds=0.2) as session:
+        time.sleep(0.4)
+        with pytest.raises(ResponseTooSlowError):
+            session.get(server.url("/a"), timeout=5)
+    assert server.hits == []
+
+
 def test_closing_a_session_stops_its_timer(server: _Server) -> None:
     server.routes["/a"] = (200, {"Content-Type": "image/png"}, b"ok")
     before = threading.active_count()
