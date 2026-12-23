@@ -7,7 +7,7 @@ from collections.abc import Iterator
 
 import requests
 
-from api.config import settings
+from api.config import ruuter_internal_headers, settings
 from api.models import EntityToClean
 
 logger = logging.getLogger(__name__)
@@ -92,6 +92,7 @@ def send_error(
     try:
         requests.post(
             f"{settings.ckb_ruuter_internal}/reports/logs/add",
+            headers=ruuter_internal_headers(),
             json={
                 "url": url,
                 "scraped_at": scraped_at,

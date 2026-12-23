@@ -11,6 +11,7 @@ from scrapy.http import Response
 from scrapper.settings import CKB_EESTI_BASE_URL
 from scrapper.items import FileItem, Metadata, MetadataItem, ScrappedItem
 from scrapper.spiders.base_spider import BaseSpider
+from scrapper.ruuter_internal import ruuter_internal_headers
 
 
 class EestiSpider(BaseSpider):
@@ -86,6 +87,7 @@ class EestiSpider(BaseSpider):
                 # Use same endpoint as EntireSourceSpider
                 result = requests.get(
                     f"{self.settings.get('CKB_RUUTER_INTERNAL')}/source-file/get-one-source-file-to-scrape",
+                    headers=ruuter_internal_headers(),
                     params={
                         "source_id": self.task.source_id,
                         "reference_time": scrapped_before,
@@ -178,6 +180,7 @@ class EestiSpider(BaseSpider):
             self.logger.info(f"Article {external_id} unchanged - skipping")
             requests.post(
                 f"{self.settings.get('CKB_RUUTER_INTERNAL')}/source-file/update-scrapped-file-stop-scrapping",
+                headers=ruuter_internal_headers(),
                 json={
                     "base_id": existing_articles[external_id].get("id"),
                     "status": "finished",
@@ -207,6 +210,7 @@ class EestiSpider(BaseSpider):
 
             response = requests.post(
                 f"{self.settings.get('CKB_RUUTER_INTERNAL')}/source-file/add-scrapped-file",
+                headers=ruuter_internal_headers(),
                 json={
                     "agency_id": self.task.agency_id,
                     "source_id": self.task.source_id,

@@ -7,6 +7,10 @@ declaration:
   returns: json
   namespace: source-file
   allowlist:
+    headers:
+      - field: x-ruuter-service-key
+        type: string
+        description: "Service key of the calling service"
     body:
       - field: agency_id
         type: string

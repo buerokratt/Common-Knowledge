@@ -1,0 +1,30 @@
+# Runs before the GET endpoints under client/ (client/data/exist, new and
+# import), in place of GET/.guard. Only other Bürokratt modules call these
+# endpoints, so only their keys pass here, and GET/.guard does not accept
+# their keys.
+#
+# Keys come from constants.ini. A key that is not defined there stays as its
+# literal placeholder text, which starts with "[#". The first branch rejects
+# such a header, so an undefined key never lets a request through. The check
+# is written as "[" + "#" because Ruuter fills in constants with a regex that
+# starts at every "[#" in a step and fails to load the file on this one.
+
+check_service_key:
+  switch:
+    - condition: ${incoming.headers == null || !incoming.headers["x-ruuter-service-key"] || incoming.headers["x-ruuter-service-key"].startsWith("[" + "#")}
+      next: guard_fail
+    - condition: ${incoming.headers["x-ruuter-service-key"] == "[#GLOBAL_CLASSIFIER_SERVICE_KEY]"}
+      next: guard_success
+    - condition: ${incoming.headers["x-ruuter-service-key"] == "[#LLM_MODULE_SERVICE_KEY]"}
+      next: guard_success
+  next: guard_fail
+
+guard_success:
+  return: "success"
+  status: 200
+  next: end
+
+guard_fail:
+  return: "unauthorized"
+  status: 401
+  next: end

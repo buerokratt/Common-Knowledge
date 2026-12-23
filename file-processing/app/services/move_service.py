@@ -15,6 +15,7 @@ from app.schemas import (
     TaskStatus,
 )
 from app.services.blob_storage import storage_provider, BlobStorageError
+from app.services.callback_headers import callback_headers
 
 logger = logging.getLogger(__name__)
 
@@ -271,9 +272,7 @@ def execute_callback(task_id: str, callback: CallbackRequest, task_data: dict) -
     """Execute the callback HTTP request exactly as configured."""
     try:
         # Prepare headers
-        headers = callback.headers or {}
-        if "Content-Type" not in headers:
-            headers["Content-Type"] = "application/json"
+        headers = callback_headers(callback.url, callback.headers)
 
         # Get method and body from the CallbackRequest object
         method = callback.method.upper()

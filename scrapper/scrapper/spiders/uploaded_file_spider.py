@@ -6,6 +6,7 @@ from scrapy.http import Response
 
 from scrapper.items import ScrappedItem
 from scrapper.spiders.specified_pages_spider import SpecifiedPagesSpider
+from scrapper.ruuter_internal import ruuter_internal_headers
 
 
 class UploadedFileSpider(SpecifiedPagesSpider):
@@ -26,6 +27,7 @@ class UploadedFileSpider(SpecifiedPagesSpider):
 
         requests.post(
             f"{self.settings.get('CKB_RUUTER_INTERNAL')}/pipeline/delete-file-sync",
+            headers=ruuter_internal_headers(),
             json={
                 "source_file_id": base_id,
             },

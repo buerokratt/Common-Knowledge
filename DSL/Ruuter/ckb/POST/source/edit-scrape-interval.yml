@@ -51,6 +51,8 @@ triggerScheduler:
   call: http.get
   args:
     url: "[#CKB_RUUTER_INTERNAL]/pipeline/scheduler-check-for-unscheduled-records"
+    headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_SERVICE_KEY]"
 
   result: scheduler
 

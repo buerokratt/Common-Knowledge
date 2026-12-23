@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping
 import pytest
 import requests
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from exporter.api.app import app
 from exporter.api.config import Settings
@@ -725,7 +726,7 @@ def test_the_client_unwraps_ruuters_response_envelope(
 ) -> None:
     urls: list[str] = []
 
-    def get(url: str, timeout: object) -> _Response:
+    def get(url: str, headers: object, timeout: object) -> _Response:
         urls.append(url)
         return _Response({"response": TOGGLE_ON})
 
@@ -744,12 +745,39 @@ def test_the_client_unwraps_ruuters_response_envelope(
     assert CONTENT_EXPORT_PATH == "/pipeline/content-export"
 
 
+@pytest.mark.parametrize(
+    "service_key, expected",
+    [
+        (SecretStr("k-123"), {"x-ruuter-service-key": "k-123"}),
+        (SecretStr(""), {}),
+        (None, {}),
+    ],
+)
+def test_the_client_sends_the_service_key_when_one_is_set(
+    monkeypatch: pytest.MonkeyPatch,
+    service_key: SecretStr | None,
+    expected: dict[str, str],
+) -> None:
+    sent: list[object] = []
+
+    def get(url: str, headers: object, timeout: object) -> _Response:
+        sent.append(headers)
+        return _Response({"response": TOGGLE_ON})
+
+    monkeypatch.setattr("exporter.services.export_schedule.requests.get", get)
+    client = RuuterScheduleClient("http://ruuter-internal:8089/ckb", service_key)
+
+    client.content_export_status()
+    client.content_export()
+    assert sent == [expected, expected]
+
+
 def test_the_client_accepts_an_unwrapped_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
         "exporter.services.export_schedule.requests.get",
-        lambda url, timeout: _Response({"status": "started"}),
+        lambda url, headers, timeout: _Response({"status": "started"}),
     )
     client = RuuterScheduleClient("http://ruuter-internal:8089")
     assert client.content_export() == {"status": "started"}
@@ -764,7 +792,7 @@ def test_the_flows_empty_agency_list_is_a_settled_no_agency_skip(
     timer must not retry it every 30 s."""
     monkeypatch.setattr(
         "exporter.services.export_schedule.requests.get",
-        lambda url, timeout: _Response(body),
+        lambda url, headers, timeout: _Response(body),
     )
     client = RuuterScheduleClient("http://ruuter-internal:8089")
     assert client.content_export() == {"status": "skipped", "reason": NO_AGENCY}
@@ -787,7 +815,7 @@ def test_the_status_flow_still_refuses_a_list(
 ) -> None:
     monkeypatch.setattr(
         "exporter.services.export_schedule.requests.get",
-        lambda url, timeout: _Response([]),
+        lambda url, headers, timeout: _Response([]),
     )
     with pytest.raises(CkbCallError):
         RuuterScheduleClient("http://ruuter-internal:8089").content_export_status()
@@ -803,7 +831,7 @@ def test_the_client_raises_ckb_call_error(
 ) -> None:
     monkeypatch.setattr(
         "exporter.services.export_schedule.requests.get",
-        lambda url, timeout: response,
+        lambda url, headers, timeout: response,
     )
     with pytest.raises(CkbCallError):
         RuuterScheduleClient("http://ruuter-internal:8089").content_export()
@@ -829,7 +857,7 @@ def test_the_client_names_the_status_and_its_likely_cause(
     never the URL."""
     monkeypatch.setattr(
         "exporter.services.export_schedule.requests.get",
-        lambda url, timeout: _Response(None, status=status),
+        lambda url, headers, timeout: _Response(None, status=status),
     )
     with pytest.raises(CkbCallError) as excinfo:
         RuuterScheduleClient("http://ruuter-internal:8089").content_export_status()
@@ -845,7 +873,7 @@ def test_the_client_names_the_status_and_its_likely_cause(
 def test_the_client_raises_ckb_call_error_when_unreachable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def refuse(url: str, timeout: object) -> _Response:
+    def refuse(url: str, headers: object, timeout: object) -> _Response:
         raise requests.ConnectionError("refused")
 
     monkeypatch.setattr("exporter.services.export_schedule.requests.get", refuse)
@@ -893,6 +921,7 @@ def app_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         "exporter.api.app.check_single_agency_at_startup", lambda _settings: 1
     )
     monkeypatch.setenv("CONTENT_WORK_DIR", (tmp_path / "work").as_posix())
+    monkeypatch.setenv("CKB_RUUTER_INTERNAL_SERVICE_KEY", "test-ruuter-internal-key")
 
 
 def test_the_schedule_endpoints_switch_the_timer(
@@ -900,7 +929,9 @@ def test_the_schedule_endpoints_switch_the_timer(
 ) -> None:
     ckb = patch_export_schedule(monkeypatch, FakeCkb(sync_answer=TOGGLE_ON))
 
-    with TestClient(app) as client:
+    with TestClient(
+        app, headers={"x-ruuter-service-key": "test-ruuter-internal-key"}
+    ) as client:
         started = client.post("/schedule/start")
         assert started.status_code == 200
         assert started.json()["state"] == "active"

@@ -223,6 +223,7 @@ services:
       - ./search-data:/app/data:rw
       - ./file-processing/logs:/app/logs:rw
       - ./file-processing/app:/app/app:rw
+      - ./constants.ini:/app/constants.ini:ro
     networks:
       - bykstack
     restart: unless-stopped
@@ -451,6 +452,7 @@ services:
       - bykstack
     volumes:
       - ./search-data:/app/data
+      - ./constants.ini:/app/constants.ini:ro
     restart: unless-stopped
 
   tim:
@@ -717,6 +719,8 @@ services:
       dockerfile: scheduler/Dockerfile
     ports:
       - "8124:8124"
+    volumes:
+      - ./constants.ini:/app/constants.ini:ro
     networks:
       - bykstack
 

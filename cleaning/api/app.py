@@ -1,11 +1,13 @@
 import multiprocessing
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 
 from api.models import EntityToClean, SourceCleaningTask
+from api.service_keys import require_service_key
 from worker.tasks import clean_file_task, clean_source_task
 
-app = FastAPI()
+# Every endpoint checks the caller's key first (api/service_keys.py).
+app = FastAPI(dependencies=[Depends(require_service_key)])
 
 # Maximum time to wait for a synchronous cleaning job before giving up
 _CLEAN_FILE_TIMEOUT_SECONDS = 600

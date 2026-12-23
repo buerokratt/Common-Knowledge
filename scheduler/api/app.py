@@ -1,12 +1,14 @@
 import pytz
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from croniter import croniter
 from api.models import SchedulerEntity, NextTimeToRun
+from api.service_keys import require_service_key
 
 from datetime import datetime
 
-app = FastAPI()
+# Every endpoint checks the caller's key first (api/service_keys.py).
+app = FastAPI(dependencies=[Depends(require_service_key)])
 
 
 @app.post("/render_next_run")

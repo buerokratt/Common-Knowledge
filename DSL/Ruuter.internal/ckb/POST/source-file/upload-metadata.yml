@@ -7,6 +7,10 @@ declaration:
   returns: json
   namespace: metadata
   allowlist:
+    headers:
+      - field: x-ruuter-service-key
+        type: string
+        description: "Service key of the calling service"
     body:
       - field: file_type
         type: string
@@ -69,6 +73,7 @@ uploadMetadataToFileService:
   args:
     url: "[#CKB_FILE_MANAGER]/upload-file-content"
     headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_INTERNAL_SERVICE_KEY]"
       Content-Type: application/json
       accept: application/json
     body:

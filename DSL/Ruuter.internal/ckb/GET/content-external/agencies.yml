@@ -7,6 +7,10 @@ declaration:
   returns: json
   namespace: ckb
   allowlist:
+    headers:
+      - field: x-ruuter-service-key
+        type: string
+        description: "Service key of the calling service"
     params:
       - field: page
         type: number

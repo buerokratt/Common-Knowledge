@@ -7,6 +7,10 @@ declaration:
   returns: json
   namespace: ckb
   allowlist:
+    headers:
+      - field: x-ruuter-service-key
+        type: string
+        description: "Service key of the calling service"
     body: []
 
 # A manual re-check: content-external already polls the toggle every
@@ -46,6 +50,8 @@ startSchedule:
   call: http.post
   args:
     url: "[#CKB_CONTENT_EXTERNAL]/schedule/start"
+    headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_INTERNAL_SERVICE_KEY]"
     contentType: json
     body: {}
   result: scheduleRes
@@ -56,6 +62,8 @@ stopSchedule:
   call: http.post
   args:
     url: "[#CKB_CONTENT_EXTERNAL]/schedule/stop"
+    headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_INTERNAL_SERVICE_KEY]"
     contentType: json
     body: {}
   result: scheduleRes

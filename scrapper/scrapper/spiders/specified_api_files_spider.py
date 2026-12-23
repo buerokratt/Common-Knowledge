@@ -10,6 +10,7 @@ from api.models import SpecifiedApiFilesScrapeTask
 from scrapper.settings import CKB_EESTI_BASE_URL
 from scrapper.items import FileItem, Metadata, MetadataItem, ScrappedItem
 from scrapper.spiders.specified_pages_spider import SpecifiedPagesSpider
+from scrapper.ruuter_internal import ruuter_internal_headers
 
 
 class SpecifiedApiFilesSpider(SpecifiedPagesSpider):
@@ -97,6 +98,7 @@ class SpecifiedApiFilesSpider(SpecifiedPagesSpider):
             if base_id:
                 requests.post(
                     f"{self.settings.get('CKB_RUUTER_INTERNAL')}/source-file/update-scrapped-file-stop-scrapping",
+                    headers=ruuter_internal_headers(),
                     json={"base_id": base_id, "status": "failed"},
                 )
             return
@@ -131,6 +133,7 @@ class SpecifiedApiFilesSpider(SpecifiedPagesSpider):
             )
             requests.post(
                 f"{self.settings.get('CKB_RUUTER_INTERNAL')}/source-file/update-scrapped-file-stop-scrapping",
+                headers=ruuter_internal_headers(),
                 json={"base_id": base_id, "status": "finished"},
             )
             return
@@ -144,6 +147,7 @@ class SpecifiedApiFilesSpider(SpecifiedPagesSpider):
             )
             requests.post(
                 f"{self.settings.get('CKB_RUUTER_INTERNAL')}/source-file/update-scrapped-file-stop-scrapping",
+                headers=ruuter_internal_headers(),
                 json={"base_id": base_id, "status": "failed"},
             )
             return

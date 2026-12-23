@@ -80,7 +80,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
 import requests
+from pydantic import SecretStr
 
+from exporter.services.ckb_ruuter import service_key_headers
 from exporter.services.run_state import utc_now_iso
 
 __all__ = [
@@ -174,8 +176,9 @@ class CkbScheduleClient(Protocol):
 class RuuterScheduleClient:
     """CKB's two flows over HTTP, at CKB_RUUTER_INTERNAL."""
 
-    def __init__(self, base_url: str) -> None:
+    def __init__(self, base_url: str, service_key: SecretStr | None = None) -> None:
         self._base_url = base_url.rstrip("/")
+        self._headers = service_key_headers(service_key)
 
     def content_export(self) -> Mapping[str, Any]:
         body = self._get(CONTENT_EXPORT_PATH)
@@ -193,7 +196,9 @@ class RuuterScheduleClient:
     def _get(self, path: str) -> object:
         """The flow's answer, unwrapped from Ruuter's envelope."""
         try:
-            response = requests.get(self._base_url + path, timeout=_TIMEOUT)
+            response = requests.get(
+                self._base_url + path, headers=self._headers, timeout=_TIMEOUT
+            )
         except requests.RequestException as exc:
             # The exception type only: a message can carry the URL.
             raise CkbCallError(f"{path}: {type(exc).__name__}") from exc

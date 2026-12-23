@@ -50,6 +50,7 @@ deleteAgencyFilesFromS3:
   args:
     url: "[#CKB_FILE_MANAGER]/delete-files-async"
     headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_SERVICE_KEY]"
       type: json
     body:
       files: ${deleteFilesResult.response.body}

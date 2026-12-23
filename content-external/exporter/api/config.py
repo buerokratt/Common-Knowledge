@@ -560,6 +560,14 @@ class Settings(BaseSettings):
     # No default: an endpoint is deployment configuration, never code.
     # load_settings() refuses to start without it.
     ckb_ruuter_internal: str = ""
+    # Sent to Ruuter-internal in the x-ruuter-service-key header on every
+    # call above. Comes from the deployment (constants.ini or the
+    # environment), never from the repo. Empty sends no header.
+    content_external_service_key: SecretStr = SecretStr("")
+    # Key of Ruuter-internal, the only service that calls this one. Checked
+    # on every endpoint except /health (exporter/api/service_keys.py). Same
+    # source; empty lets no one in.
+    ckb_ruuter_internal_service_key: SecretStr = SecretStr("")
     # Seconds between scheduled exports while the chatbot's LLM module toggle
     # is OFF; the first fires as soon as it is switched OFF. At least a
     # minute: a quiet tick is cheap, but each one is a Ruuter call, a gate

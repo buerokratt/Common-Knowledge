@@ -8,6 +8,8 @@ scheduleEntities:
   call: http.post
   args:
     url: "[#CKB_SCHEDULER_SERVICE]/render_next_run"
+    headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_INTERNAL_SERVICE_KEY]"
     body:
       cron_expression: ${cron_expression}
   result: renderedTimestamp

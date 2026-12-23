@@ -39,6 +39,7 @@ from collections.abc import Mapping
 from typing import Any
 
 import requests
+from pydantic import SecretStr
 
 from exporter.services.backoff import (
     BackoffPolicy,
@@ -54,10 +55,23 @@ __all__ = [
     "FLOW_PARAMS",
     "MAX_EXPORT_PAGE_SIZE",
     "MIN_QUERY_TIMEOUT_SECONDS",
+    "SERVICE_KEY_HEADER",
     "WATERMARK_PATH",
     "CkbReadError",
     "get_rows",
+    "service_key_headers",
 ]
+
+# Ruuter-internal's guards accept a call only with a known service's key in
+# this header (DSL/Ruuter.internal/ckb/GET/.guard).
+SERVICE_KEY_HEADER = "x-ruuter-service-key"
+
+
+def service_key_headers(service_key: SecretStr | None) -> dict[str, str]:
+    """This service's key as a header, or no header when none is set."""
+    key = service_key.get_secret_value() if service_key is not None else ""
+    return {SERVICE_KEY_HEADER: key} if key else {}
+
 
 # Paths under CKB_RUUTER_INTERNAL, which already ends in the project layer
 # (/ckb), exactly as cleaning and scrapper append theirs.
@@ -132,12 +146,13 @@ def get_rows(
     timeout: float,
     policy: BackoffPolicy,
     describe: str,
+    service_key: SecretStr | None = None,
 ) -> list[Any]:
     """GET one Ruuter-internal read flow and return its rows.
 
     `params` must name exactly the flow's allowlisted params (FLOW_PARAMS), so
     a typo here is a ValueError before anything is sent rather than a param
-    Ruuter silently drops.
+    Ruuter silently drops. `service_key` is sent in SERVICE_KEY_HEADER.
     """
     expected = FLOW_PARAMS.get(path)
     if expected is None or set(params) != set(expected):
@@ -146,9 +161,12 @@ def get_rows(
             f"allowlist of {path} ({sorted(expected or ())})"
         )
     url = f"{base_url.rstrip('/')}{path}"
+    headers = service_key_headers(service_key)
 
     def get() -> requests.Response:
-        response = requests.get(url, params=dict(params), timeout=timeout)
+        response = requests.get(
+            url, params=dict(params), headers=headers, timeout=timeout
+        )
         response.raise_for_status()
         if response.status_code != 200:
             # raise_for_status passes 1xx-3xx, and the published Ruuter's

@@ -7,6 +7,10 @@ declaration:
   returns: json
   namespace: source-file
   allowlist:
+    headers:
+      - field: x-ruuter-service-key
+        type: string
+        description: "Service key of the calling service"
     body:
       - field: base_id
         type: string
@@ -46,6 +50,7 @@ downloadFilesToVolume:
   args:
     url: "[#CKB_FILE_MANAGER]/download-files-to-volume"
     headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_INTERNAL_SERVICE_KEY]"
       type: json
     body:
       files: ${[data]}
@@ -69,6 +74,7 @@ updateSearchIndex:
   args:
     url: "[#CKB_SEARCH]/index/${file.sourceBaseId}/bulk"
     headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_INTERNAL_SERVICE_KEY]"
       type: json
     body:
       documents: ${searchDocResult.response.body}
@@ -83,6 +89,7 @@ deleteFileFromVolume:
   args:
     url: "[#CKB_FILE_MANAGER]/delete-files-from-volume"
     headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_INTERNAL_SERVICE_KEY]"
       type: json
     body:
       files: ${[delete_data]}
