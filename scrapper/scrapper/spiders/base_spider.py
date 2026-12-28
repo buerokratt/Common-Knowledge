@@ -5,10 +5,15 @@ import contextlib
 from collections.abc import Iterable
 from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
+from weakref import WeakSet
 
 import requests
 from bs4 import BeautifulSoup
-from playwright.async_api import Error as PlaywrightError, Page
+from playwright.async_api import (
+    Error as PlaywrightError,
+    Page,
+    Request as PlaywrightRequest,
+)
 
 from fake_useragent import UserAgent
 from scrapy import Spider, Request
@@ -24,6 +29,8 @@ from scrapper.ruuter_internal import ruuter_internal_headers
 
 
 READ_PAGE_ATTEMPTS = 3
+# What the text of a page can depend on, unlike images, styles and fonts.
+CONTENT_RESOURCES = {"document", "script", "xhr", "fetch"}
 
 
 class BaseSpider(Spider):
@@ -38,6 +45,7 @@ class BaseSpider(Spider):
 
         self.ua = UserAgent(platforms="desktop")
         self.report_id = None
+        self.incomplete_pages: WeakSet[Page] = WeakSet()
 
         task = kwargs.get("task")
         if isinstance(task, BaseObject):
@@ -63,14 +71,46 @@ class BaseSpider(Spider):
         return {
             "playwright": True,
             "playwright_include_page": True,
+            "playwright_page_event_handlers": {
+                "requestfailed": "report_blocked_content",
+            },
             "playwright_page_goto_kwargs": {
                 "timeout": 30_000,
                 "wait_until": "load",
             },
             "playwright_context_kwargs": {
-                "ignore_https_errors": True,
+                "ignore_https_errors": self.settings.getbool(
+                    "SCRAPPER_IGNORE_HTTPS_ERRORS"
+                ),
             },
         }
+
+    def report_blocked_content(self, request: PlaywrightRequest) -> None:
+        """Note, once per page, content lost to an invalid certificate.
+
+        The page itself still loads, so nothing else shows that it is incomplete.
+        """
+        if (
+            "ERR_CERT_" not in (request.failure or "")
+            or request.resource_type not in CONTENT_RESOURCES
+        ):
+            return
+        try:
+            frame = request.frame
+            page = frame.page
+        except PlaywrightError:
+            return  # the page itself, before it has a frame
+        if request.is_navigation_request() and frame.parent_frame is None:
+            return  # the page itself, which fails and is reported as such
+        if page in self.incomplete_pages:
+            return
+        self.incomplete_pages.add(page)
+        self.log_error_to_source_run_page(
+            page.url,
+            "scrapper",
+            f"Content from {urlsplit(request.url).netloc} was not loaded because of "
+            "an invalid certificate, the page may be incomplete",
+        )
 
     def get_headers(self) -> dict:
         return {
@@ -214,6 +254,8 @@ class BaseSpider(Spider):
                             "The page moved to an address that cannot be loaded",
                         )
                         return
+                    if page in self.incomplete_pages:
+                        response.meta["content_incomplete"] = True
                     if page.url == "about:blank":
                         # A download: the content is in the response only.
                         title, rendered_html = response.url, None

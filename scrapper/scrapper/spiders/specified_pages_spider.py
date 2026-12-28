@@ -22,6 +22,10 @@ SourceFile = LinkToScrape | ApiFileToScrape
 class SpecifiedPagesSpider(BaseSpider):
     name = "specified_pages_spider"
     custom_settings = {  # pyright: ignore[reportIncompatibleVariableOverride]
+        # The pages were picked by an administrator or are already stored, so
+        # nothing is discovered here. Also applies to EntireSourceSpider, which
+        # refreshes stored pages, and UploadedFileSpider. If this is ever turned
+        # on, forbidden pages must not count towards MAX_FAILURES_IN_A_ROW.
         "ROBOTSTXT_OBEY": False,
     }
 
@@ -143,6 +147,13 @@ class SpecifiedPagesSpider(BaseSpider):
                     "content",
                     f"new content does not match allowed file type (got {obj.metadata.file_type})",
                 )
+                continue
+
+            if response.meta.get("content_incomplete") and source_file.hash:
+                # Not a failure in a row: the site works, a part of the page
+                # does not, and other pages may be complete.
+                self.logger.warning(f"Keeping the stored content of {request.url}")
+                self.settle_failed_file(request)
                 continue
 
             yield obj
