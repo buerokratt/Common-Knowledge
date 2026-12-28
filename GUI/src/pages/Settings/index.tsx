@@ -476,13 +476,13 @@ const SourceSettings: FC = () => {
   ];
 
   const daysOfWeekOptions = [
-    { label: t('settings.weekdays.monday'), value: 'Mon' },
-    { label: t('settings.weekdays.tuesday'), value: 'Tue' },
-    { label: t('settings.weekdays.wednesday'), value: 'Wed' },
-    { label: t('settings.weekdays.thursday'), value: 'Thu' },
-    { label: t('settings.weekdays.friday'), value: 'Fri' },
-    { label: t('settings.weekdays.saturday'), value: 'Sat' },
-    { label: t('settings.weekdays.sunday'), value: 'Sun' },
+    { label: t('settings.weekdaysShort.monday'), value: 'Mon' },
+    { label: t('settings.weekdaysShort.tuesday'), value: 'Tue' },
+    { label: t('settings.weekdaysShort.wednesday'), value: 'Wed' },
+    { label: t('settings.weekdaysShort.thursday'), value: 'Thu' },
+    { label: t('settings.weekdaysShort.friday'), value: 'Fri' },
+    { label: t('settings.weekdaysShort.saturday'), value: 'Sat' },
+    { label: t('settings.weekdaysShort.sunday'), value: 'Sun' },
   ];
 
   const monthOptions = [
@@ -572,7 +572,7 @@ const SourceSettings: FC = () => {
                     }
                   }}
                 >
-                  {day.value}
+                  {day.label}
                 </Button>
               ))}
             </div>
