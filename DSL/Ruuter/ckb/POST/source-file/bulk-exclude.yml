@@ -70,6 +70,7 @@ moveFilesS3:
   args:
     url: "[#CKB_FILE_MANAGER]/move-files-async"
     headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_SERVICE_KEY]"
       type: json
     body:
       files: ${transformedPaths.response.body.files}
@@ -81,6 +82,7 @@ zipFiles:
     url: "[#CKB_RUUTER_INTERNAL]/agency/update-zip-dirty"
     headers:
       type: json
+      x-ruuter-service-key: "[#CKB_RUUTER_SERVICE_KEY]"
     body:
       agencyId: "${res.response.body[0].agencyBaseId}"
   result: zipFilesResult

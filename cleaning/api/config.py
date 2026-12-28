@@ -26,6 +26,13 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=CONSTANTS_FILES, extra="ignore")
 
     ckb_ruuter_internal: str = ""
+    # Sent to Ruuter-internal in the x-ruuter-service-key header. Comes from
+    # the deployment (constants.ini or the environment), never from the repo.
+    cleaning_service_key: SecretStr = SecretStr("")
+    # Keys of the services allowed to call this one, checked on every request
+    # (api/service_keys.py). Same source; an unset key lets no one in.
+    ckb_ruuter_service_key: SecretStr = SecretStr("")
+    ckb_ruuter_internal_service_key: SecretStr = SecretStr("")
     languages: list[str] = ["est", "rus", "eng"]
 
     # Vault settings — optional so the service starts fine without them
@@ -33,6 +40,9 @@ class Settings(BaseSettings):
     ckb_vault: str = ""
     vault_secret_path: str = ""
     vault_token_path: str = "/agent/out/token"
+    # CA file for a Vault with TLS (VAULT_CACERT, as the Vault agents read it).
+    # Empty: the system's CA store.
+    vault_cacert: str = ""
 
     # Defaults — overridden at call time by get_vault_secrets()
     azure_openai_api_version: str = "2024-02-01"
@@ -41,6 +51,12 @@ class Settings(BaseSettings):
 
 # Singleton for non-secret config; secrets are never stored here
 settings = Settings()
+
+
+def ruuter_internal_headers() -> dict[str, str]:
+    """This service's key for Ruuter-internal, or nothing if none is set."""
+    key = settings.cleaning_service_key.get_secret_value()
+    return {"x-ruuter-service-key": key} if key else {}
 
 
 def _read_token() -> str:
@@ -85,9 +101,16 @@ def get_vault_secrets() -> VaultSecrets:
     url = f"{settings.ckb_vault}/v1/secret/data/{settings.vault_secret_path}"
 
     try:
-        response = requests.get(url, headers={"X-Vault-Token": token}, timeout=10)
+        response = requests.get(
+            url,
+            headers={"X-Vault-Token": token},
+            timeout=10,
+            verify=settings.vault_cacert or True,
+        )
         response.raise_for_status()
-    except requests.RequestException as e:
+    # OSError as well: requests raises it, not a RequestException, for a CA
+    # bundle (CKB_VAULT_CACERT) it cannot read.
+    except (requests.RequestException, OSError) as e:
         raise RuntimeError(f"Failed to fetch secrets from Vault at {url}: {e}") from e
 
     try:

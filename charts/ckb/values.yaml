@@ -106,6 +106,18 @@ fileProcessing:
       value: ""
     - name: SOURCE_PATH
       value: "/app/data"
+    # The only other folder local paths may point into
+    - name: SCRAPED_DIRECTORY
+      value: "/scrapped-data"
+    # FastAPI /docs, /redoc, /openapi.json; keep off in production
+    - name: ENABLE_API_DOCS
+      value: "false"
+    # Largest upload a signed URL is issued for (bytes); the size is signed into the URL
+    - name: MAX_UPLOAD_BYTES
+      value: "31457280"
+    # Free temp disk kept on top of the archive the zip job writes (bytes)
+    - name: ZIP_DISK_HEADROOM_BYTES
+      value: "67108864"
     - name: S3_PRESIGNED_URL_EXPIRATION
       value: "604800"
     - name: S3_UPLOAD_URL_EXPIRATION
@@ -118,8 +130,16 @@ fileProcessing:
       value: "60"
     - name: MAX_TASK_AGE_HOURS
       value: "24"
+  # Pod-level securityContext. The image runs as UID/GID 10001; fsGroup
+  # makes the files/logs PVCs writable for it.
+  podSecurityContext:
+    fsGroup: 10001
+  # Liveness/readiness on GET /health, which only images built from this change
+  # serve. Turn on together with the file-processing image bump; on an older
+  # image the probes fail and the pod restarts.
   probes:
-    path: /docs
+    enabled: false
+    path: /health
     initialDelaySeconds: 40
     periodSeconds: 30
     timeoutSeconds: 10
@@ -370,7 +390,7 @@ gui:
       value: http://localhost:8086/ckb
     # Back-office login page; the GUI redirects here when the session is missing or expired (401).
     - name: REACT_APP_CUSTOMER_SERVICE_LOGIN
-      value: http://localhost:3004/et/dev-auth
+      value: http://localhost:3004/et/login
     - name: REACT_APP_CSP
       value: "upgrade-insecure-requests; default-src 'self'; font-src 'self' data:; img-src * data:; script-src 'self' 'unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; connect-src 'self' http://localhost:8086 http://localhost:8085 http://localhost:4040 https://admin.dev.buerokratt.ee/chat/menu.json https://*.s3.amazonaws.com;"
     - name: DEBUG_ENABLED

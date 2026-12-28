@@ -1371,6 +1371,21 @@ def test_vault_down_past_the_backoff_names_it(
     assert "agent-token-1" not in str(excinfo.value)
 
 
+def test_an_unreadable_vault_ca_bundle_is_named(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings, _ = _vault(monkeypatch, tmp_path, _secret("x"))
+
+    def get(url: str, **kwargs: object) -> _VaultResponse:
+        # What requests raises for a verify= path it cannot read.
+        raise OSError("Could not find a suitable TLS CA certificate bundle")
+
+    monkeypatch.setattr(config_module.requests, "get", get)
+
+    with pytest.raises(CredentialUnavailableError, match="CKB_VAULT_CACERT"):
+        config_module.fetch_llm_module_token(settings, sleep=_no_sleep)
+
+
 def test_a_missing_agent_token_is_refused(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

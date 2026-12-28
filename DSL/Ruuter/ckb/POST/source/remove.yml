@@ -37,6 +37,7 @@ deleteSourceSearchIndex:
   args:
     url: "[#CKB_SEARCH]/index/${base_id}"
     headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_SERVICE_KEY]"
       type: json
   result: searchIndexDeleteResult
 
@@ -51,6 +52,7 @@ deleteSourceFilesFromS3:
   args:
     url: "[#CKB_FILE_MANAGER]/delete-files-async"
     headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_SERVICE_KEY]"
       type: json
     body:
       files:
@@ -95,6 +97,7 @@ deleteSourceFilesFromS3WithWarning:
   args:
     url: "[#CKB_FILE_MANAGER]/delete-files-async"
     headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_SERVICE_KEY]"
       type: json
     body:
       files:

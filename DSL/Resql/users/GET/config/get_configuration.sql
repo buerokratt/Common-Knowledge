@@ -22,24 +22,12 @@ declaration:
       - field: value
         type: string
         description: "Configuration value"
-      - field: deleted
-        type: boolean
-        description: "Flag indicating whether the entry is deleted"
       - field: created
         type: timestamp
         description: "Timestamp when the configuration entry was created"
 */
-SELECT
-    id,
-    key,
-    value,
-    deleted,
-    created
-FROM configuration AS c_1
-WHERE
-    key = :key
-    AND created = (
-        SELECT MAX(c_2.created) FROM configuration AS c_2
-        WHERE c_2.key = c_1.key
-    )
-    AND NOT deleted;
+SELECT id, key, value, created
+FROM configuration
+WHERE key=:key
+AND id IN (SELECT max(id) from configuration GROUP BY key)
+AND NOT deleted;

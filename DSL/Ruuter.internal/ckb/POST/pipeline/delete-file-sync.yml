@@ -7,6 +7,10 @@ declaration:
   returns: json
   namespace: pipeline
   allowlist:
+    headers:
+      - field: x-ruuter-service-key
+        type: string
+        description: "Service key of the calling service"
     body:
       - field: source_file_id
         type: string
@@ -24,6 +28,8 @@ deleteFile:
   call: http.post
   args:
     url: "[#CKB_FILE_MANAGER]/delete-files"
+    headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_INTERNAL_SERVICE_KEY]"
     body:
       files:
         - s3_path: ${sourceFile.response.body[0].originalDataUrl}
