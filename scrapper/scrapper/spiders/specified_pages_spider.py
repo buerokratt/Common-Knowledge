@@ -10,6 +10,7 @@ from api.models import ApiFileToScrape, LinkToScrape, SpecifiedLinksScrapeTask
 from netguard import host_of
 from scrapper.items import ScrappedItem
 from scrapper.spiders.base_spider import BaseSpider
+from scrapper.ruuter_internal import ruuter_internal_headers
 
 # A site that is down would otherwise be tried page by page, for hours.
 MAX_FAILURES_IN_A_ROW = 20
@@ -69,6 +70,7 @@ class SpecifiedPagesSpider(BaseSpider):
         try:
             requests.post(
                 f"{self.settings.get('CKB_RUUTER_INTERNAL')}/source-file/update-scrapped-file-stop-scrapping",
+                headers=ruuter_internal_headers(),
                 json={"base_id": base_id, "status": status},
                 timeout=STATUS_UPDATE_TIMEOUT_SECONDS,
             )

@@ -20,6 +20,7 @@ from api.models import BaseObject
 from scrapper.items import FileItem, MetadataItem, Metadata, ScrappedItem
 from scrapper.outbound import DestinationRefusedError
 from scrapper.utils import send_error, is_archive_url
+from scrapper.ruuter_internal import ruuter_internal_headers
 
 
 READ_PAGE_ATTEMPTS = 3
@@ -50,6 +51,7 @@ class BaseSpider(Spider):
         try:
             is_stopping = requests.get(
                 f"{self.settings.get('CKB_RUUTER_INTERNAL')}/source/get",
+                headers=ruuter_internal_headers(),
                 params={"baseId": self.task.source_id},
             ).json()["response"][0]["isStopping"]
         except Exception as e:

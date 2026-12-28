@@ -1,7 +1,8 @@
 import logging
 import os
 from datetime import datetime, timedelta, timezone
-from typing import Callable, List, Optional, Tuple
+from pathlib import Path
+from typing import IO, Callable, List, Optional, Tuple
 
 import boto3
 import botocore.session
@@ -9,12 +10,27 @@ from botocore.config import Config
 from botocore.exceptions import ClientError, NoCredentialsError
 
 from app.core.config import settings
+from app.core.constants import S3_URI_SCHEME
 from app.services.blob_storage import BlobStorageProvider, BlobStorageError
+from app.services.safe_paths import UnsafePathError, safe_join, validate_key
 
 logger = logging.getLogger(__name__)
 
 session = botocore.session.get_session()
 session.set_config_variable("s3", {"signature_version": "s3v4"})
+
+
+def _inside_target(target_dir: str, relative: str) -> Path:
+    """Local path for ``relative`` under ``target_dir``, checked before it is written.
+
+    ``safe_join`` refuses unsafe segments and resolves symlinks; the result is
+    checked again here with ``is_relative_to`` so every write site states it.
+    """
+    target_root = Path(target_dir).resolve()
+    candidate = safe_join(target_root, relative)
+    if not candidate.is_relative_to(target_root) or candidate == target_root:
+        raise UnsafePathError(f"Path leaves its folder: {relative!r}")
+    return candidate
 
 
 class S3Provider(BlobStorageProvider):
@@ -48,13 +64,14 @@ class S3Provider(BlobStorageProvider):
             str: S3 URI of uploaded file
         """
         try:
+            key = validate_key(destination_path)
             self.s3_client.put_object(
                 Bucket=self.bucket_name,
-                Key=destination_path,
+                Key=key,
                 Body=file_content,
                 ContentType=content_type,
             )
-            return f"s3://{self.bucket_name}/{destination_path}"
+            return f"{S3_URI_SCHEME}{self.bucket_name}/{key}"
         except NoCredentialsError:
             raise BlobStorageError("AWS credentials not found") from None
         except ClientError as e:
@@ -67,10 +84,9 @@ class S3Provider(BlobStorageProvider):
             if not os.path.exists(source_file_path):
                 raise BlobStorageError(f"Source file not found: {source_file_path}")
 
-            self.s3_client.upload_file(
-                source_file_path, self.bucket_name, destination_path
-            )
-            return f"s3://{self.bucket_name}/{destination_path}"
+            key = validate_key(destination_path)
+            self.s3_client.upload_file(source_file_path, self.bucket_name, key)
+            return f"{S3_URI_SCHEME}{self.bucket_name}/{key}"
         except NoCredentialsError:
             raise BlobStorageError("AWS credentials not found") from None
         except ClientError as e:
@@ -80,12 +96,13 @@ class S3Provider(BlobStorageProvider):
 
     def generate_download_url(self, path: str) -> tuple[str, datetime]:
         try:
-            if not self.file_exists(path):
+            key = validate_key(path)
+            if not self.file_exists(key):
                 raise BlobStorageError(f"File not found in blob storage: {path}")
 
             url = self.s3_client.generate_presigned_url(
                 "get_object",
-                Params={"Bucket": self.bucket_name, "Key": path},
+                Params={"Bucket": self.bucket_name, "Key": key},
                 ExpiresIn=settings.s3_presigned_url_expiration,
             )
             expires_at = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(
@@ -115,6 +132,7 @@ class S3Provider(BlobStorageProvider):
         """Download a file from S3 to local filesystem."""
         s3_key = blob_path
         try:
+            s3_key = validate_key(blob_path)
             # Ensure the local directory exists
             os.makedirs(os.path.dirname(local_file_path), exist_ok=True)
 
@@ -172,6 +190,41 @@ class S3Provider(BlobStorageProvider):
         except Exception as e:
             raise BlobStorageError(f"Failed to list folder contents: {str(e)}") from e
 
+    def list_folder_objects(self, s3_prefix: str) -> List[Tuple[str, int, datetime]]:
+        """List every object under a folder prefix, folder markers included.
+
+        Returns (key, size, last_modified) tuples. An empty or unsafe prefix is
+        refused: it would list the whole bucket.
+        """
+        try:
+            clean_prefix = validate_key(s3_prefix)
+            if not clean_prefix.endswith("/"):
+                clean_prefix += "/"
+            paginator = self.s3_client.get_paginator("list_objects_v2")
+            objects: List[Tuple[str, int, datetime]] = []
+            for page in paginator.paginate(
+                Bucket=self.bucket_name, Prefix=clean_prefix
+            ):
+                objects.extend(
+                    (obj["Key"], obj["Size"], obj["LastModified"])
+                    for obj in page.get("Contents", [])
+                )
+            return objects
+        except NoCredentialsError:
+            raise BlobStorageError("AWS credentials not found") from None
+        except Exception as e:
+            raise BlobStorageError(f"Failed to list folder contents: {str(e)}") from e
+
+    def download_fileobj(self, blob_path: str, fileobj: IO[bytes]) -> None:
+        """Stream one object into an open binary file object."""
+        try:
+            key = validate_key(blob_path)
+            self.s3_client.download_fileobj(self.bucket_name, key, fileobj)
+        except NoCredentialsError:
+            raise BlobStorageError("AWS credentials not found") from None
+        except Exception as e:
+            raise BlobStorageError(f"Download failed: {str(e)}") from e
+
     def download_folder(
         self,
         s3_prefix: str,
@@ -191,14 +244,15 @@ class S3Provider(BlobStorageProvider):
             Excluded_paths is list of relative paths that were excluded
         """
         try:
+            # Ensure prefix ends with / for proper folder listing. An empty or
+            # unsafe prefix is refused: it would copy the whole bucket.
+            clean_prefix = validate_key(s3_prefix)
+            if not clean_prefix.endswith("/"):
+                clean_prefix += "/"
+
             # List all objects (files AND folder markers) in the folder
             all_objects = []
             paginator = self.s3_client.get_paginator("list_objects_v2")
-
-            # Ensure prefix ends with / for proper folder listing
-            clean_prefix = s3_prefix
-            if clean_prefix and not clean_prefix.endswith("/"):
-                clean_prefix += "/"
 
             page_iterator = paginator.paginate(
                 Bucket=self.bucket_name, Prefix=clean_prefix
@@ -237,12 +291,9 @@ class S3Provider(BlobStorageProvider):
 
             # Second pass: process all objects
             for s3_key, _file_size, last_modified in all_objects:
+                # Calculate relative path by removing the prefix
+                relative_path = s3_key[len(clean_prefix) :] if clean_prefix else s3_key
                 try:
-                    # Calculate relative path by removing the prefix
-                    relative_path = (
-                        s3_key[len(clean_prefix) :] if clean_prefix else s3_key
-                    )
-
                     # Check if this object should be excluded
                     if exclusion_filter and exclusion_filter(relative_path):
                         excluded_paths.append(relative_path)
@@ -252,8 +303,12 @@ class S3Provider(BlobStorageProvider):
                     if s3_key.endswith("/"):
                         # This is an empty folder marker
                         folder_rel_path = relative_path.rstrip("/")
-                        local_folder_full = os.path.join(
-                            local_folder_path, folder_rel_path
+                        # The prefix's own marker names the target folder itself;
+                        # every other marker must stay inside it.
+                        local_folder_full = (
+                            str(_inside_target(local_folder_path, folder_rel_path))
+                            if folder_rel_path
+                            else local_folder_path
                         )
 
                         # Create the empty folder
@@ -270,13 +325,14 @@ class S3Provider(BlobStorageProvider):
                                 (s3_key, local_folder_full, False, "Folder not created")
                             )
                             failed_downloads += 1
-                            results.append(
-                                (s3_key, local_folder_full, False, "Folder not created")
-                            )
-                            failed_downloads += 1
                     else:
-                        # This is a regular file
-                        local_file_path = os.path.join(local_folder_path, relative_path)
+                        # This is a regular file. The key comes from the bucket
+                        # listing, so keep the result inside the target folder:
+                        # a key with '..' or an empty segment is refused and
+                        # reported as failed, nothing is written.
+                        local_file_path = str(
+                            _inside_target(local_folder_path, relative_path)
+                        )
 
                         # Ensure local directory exists
                         os.makedirs(os.path.dirname(local_file_path), exist_ok=True)
@@ -307,24 +363,28 @@ class S3Provider(BlobStorageProvider):
 
                 except Exception as e:
                     error_msg = f"Failed to process {s3_key}: {str(e)}"
-                    local_path = os.path.join(
-                        local_folder_path,
-                        s3_key[len(clean_prefix) :] if clean_prefix else s3_key,
-                    )
+                    # Only a label for the report; nothing is written to it.
+                    local_path = f"{local_folder_path}/{relative_path}"
                     results.append((s3_key, local_path, False, error_msg))
                     failed_downloads += 1
 
             # Third pass: create any parent directories that became empty due to exclusions
             for parent_dir in parent_dirs_to_create:
                 if not (exclusion_filter and exclusion_filter(parent_dir)):
-                    local_parent_path = os.path.join(local_folder_path, parent_dir)
-                    if not os.path.exists(local_parent_path):
-                        try:
-                            os.makedirs(local_parent_path, exist_ok=True)
+                    try:
+                        local_parent_path = _inside_target(
+                            local_folder_path, parent_dir
+                        )
+                        if not local_parent_path.exists():
+                            local_parent_path.mkdir(parents=True, exist_ok=True)
                             # Don't count these in successful_downloads as they're implicit
-                        except Exception:
-                            # Log but don't fail for directory creation issues
-                            pass
+                    except UnsafePathError:
+                        logger.warning(
+                            f"Skipped folder outside the target folder: {parent_dir!r}"
+                        )
+                    except Exception:
+                        # Log but don't fail for directory creation issues
+                        pass
 
             return successful_downloads, failed_downloads, results, excluded_paths
 
@@ -332,21 +392,19 @@ class S3Provider(BlobStorageProvider):
             raise BlobStorageError(f"Failed to download folder: {str(e)}") from e
 
     def clean_path(self, path: str) -> str:
-        clean_path = path
-        if path.startswith("s3://"):
-            # Extract key from s3://bucket/key format
-            parts = path.replace("s3://", "").split("/", 1)
-            if len(parts) > 1:
-                clean_path = parts[1]
-            else:
-                clean_path = parts[0]
-        return clean_path
+        """Return the bare key of ``path`` (``s3://bucket/`` stripped).
+
+        Raises UnsafePathError (a ValueError) for a key with '..', an empty
+        segment, a leading '/', a backslash or a control character.
+        """
+        return validate_key(path)
 
     def generate_upload_urls(
         self,
         paths: List[str],
         content_type: Optional[str] = None,
         expires_in: Optional[int] = None,
+        content_length: Optional[int] = None,
     ) -> List[tuple[str, str, datetime]]:
         """Generate presigned upload URLs for multiple blob paths.
 
@@ -354,6 +412,9 @@ class S3Provider(BlobStorageProvider):
             paths: List of blob paths to generate upload URLs for
             content_type: Optional content type for the upload
             expires_in: Optional expiration time in seconds
+            content_length: Optional exact size in bytes. It is signed into the
+                URL (``content-length`` is a signed header), so the store
+                refuses an upload of any other size.
 
         Returns:
             List of tuples containing (path, upload_url, expires_at)
@@ -370,11 +431,18 @@ class S3Provider(BlobStorageProvider):
                 # Clean the blob_path - remove any s3:// prefix if present
                 clean_path = self.clean_path(path)
 
-                params = {"Bucket": self.bucket_name, "Key": clean_path}
+                params: dict[str, str | int] = {
+                    "Bucket": self.bucket_name,
+                    "Key": clean_path,
+                }
 
                 # Add content type if provided
                 if content_type:
                     params["ContentType"] = content_type
+
+                # Sign the exact size, so a larger body is refused by the store
+                if content_length is not None:
+                    params["ContentLength"] = content_length
 
                 url = self.s3_client.generate_presigned_url(
                     "put_object", Params=params, ExpiresIn=expiration_seconds
@@ -402,8 +470,14 @@ class S3Provider(BlobStorageProvider):
             bool: True if move was successful, False otherwise
         """
         try:
-            # Check if source file exists
-            if not self.file_exists(source_path):
+            source_path = validate_key(source_path)
+            destination_path = validate_key(destination_path)
+
+            # S3 has no rename: a move is a copy, a check, then a delete. The
+            # source is deleted only once the copy is confirmed complete, so an
+            # interrupted move leaves the source in place (and, at worst, a copy).
+            source_size = self._object_size(source_path)
+            if source_size is None:
                 raise BlobStorageError(f"Source file not found: {source_path}")
 
             # Copy the object to the new location
@@ -413,9 +487,14 @@ class S3Provider(BlobStorageProvider):
                 CopySource=copy_source, Bucket=self.bucket_name, Key=destination_path
             )
 
-            # Verify the copy was successful
-            if not self.file_exists(destination_path):
-                raise BlobStorageError("File copy verification failed")
+            # Verify the copy is complete before the source is removed
+            destination_size = self._object_size(destination_path)
+            if destination_size != source_size:
+                self._delete_quietly(destination_path)
+                raise BlobStorageError(
+                    f"File copy verification failed: {destination_path} has "
+                    f"{destination_size} bytes, the source {source_size}"
+                )
 
             # Delete the source file
             self.s3_client.delete_object(Bucket=self.bucket_name, Key=source_path)
@@ -423,12 +502,7 @@ class S3Provider(BlobStorageProvider):
             # Verify the source file was deleted
             if self.file_exists(source_path):
                 # Attempt to clean up the destination if source deletion failed
-                try:
-                    self.s3_client.delete_object(
-                        Bucket=self.bucket_name, Key=destination_path
-                    )
-                except Exception:
-                    pass  # Ignore cleanup errors
+                self._delete_quietly(destination_path)
                 raise BlobStorageError("Source file deletion failed")
 
             return True
@@ -453,6 +527,10 @@ class S3Provider(BlobStorageProvider):
             bool: True if move was successful, False otherwise
         """
         try:
+            # An empty or unsafe prefix would move the whole bucket
+            source_prefix = validate_key(source_prefix)
+            destination_prefix = validate_key(destination_prefix)
+
             # List all objects in the source folder
             all_objects = []
             paginator = self.s3_client.get_paginator("list_objects_v2")
@@ -463,7 +541,9 @@ class S3Provider(BlobStorageProvider):
 
             for page in page_iterator:
                 if "Contents" in page:
-                    all_objects.extend(obj["Key"] for obj in page["Contents"])
+                    all_objects.extend(
+                        (obj["Key"], obj["Size"]) for obj in page["Contents"]
+                    )
 
             if not all_objects:
                 # Empty folder or doesn't exist - create destination folder marker if needed
@@ -476,64 +556,49 @@ class S3Provider(BlobStorageProvider):
                 )
                 return True
 
-            # Track successful moves for rollback if needed
-            moved_objects = []
-
+            # Phase 1: copy every object and confirm each copy is complete
+            # (same size). A failure here removes the copies made so far; every
+            # source is still in place.
+            copied_objects: List[Tuple[str, str]] = []
             try:
-                # Move each object
-                for source_key in all_objects:
-                    # Calculate destination key
+                for source_key, source_size in all_objects:
                     relative_path = source_key[len(source_prefix) :]
                     destination_key = destination_prefix + relative_path
 
-                    # Copy object to new location
                     copy_source = {"Bucket": self.bucket_name, "Key": source_key}
-
                     self.s3_client.copy_object(
                         CopySource=copy_source,
                         Bucket=self.bucket_name,
                         Key=destination_key,
                     )
 
-                    # Verify copy was successful
-                    if not self.file_exists(destination_key):
+                    destination_size = self._object_size(destination_key)
+                    if destination_size != source_size:
+                        self._delete_quietly(destination_key)
                         raise BlobStorageError(
-                            f"Copy verification failed for {source_key}"
+                            f"Copy verification failed for {source_key}: "
+                            f"{destination_size} bytes, the source {source_size}"
                         )
 
-                    moved_objects.append((source_key, destination_key))
-
-                # If all copies successful, delete source objects
-                for source_key, _ in moved_objects:
-                    self.s3_client.delete_object(
-                        Bucket=self.bucket_name, Key=source_key
-                    )
-
-                    # Verify deletion (optional - S3 delete is usually reliable)
-                    if self.file_exists(source_key):
-                        logger.warning(
-                            f"Source object {source_key} still exists after deletion"
-                        )
-
-                # Clean up empty folder markers in the source path
-                self._cleanup_empty_folders(source_prefix)
-
-                return True
-
+                    copied_objects.append((source_key, destination_key))
             except Exception as e:
-                # Rollback: delete any successfully copied objects
-                logger.error(f"Folder move failed, attempting rollback: {str(e)}")
-                for _, destination_key in moved_objects:
-                    try:
-                        self.s3_client.delete_object(
-                            Bucket=self.bucket_name, Key=destination_key
-                        )
-                    except Exception as rollback_error:
-                        logger.error(
-                            f"Rollback failed for {destination_key}: {str(rollback_error)}"
-                        )
-
+                logger.error(f"Folder move failed while copying, removing copies: {e}")
+                for _, destination_key in copied_objects:
+                    self._delete_quietly(destination_key)
                 raise BlobStorageError(f"Folder move failed: {str(e)}") from e
+
+            # Phase 2: delete the sources. Every object now exists at the
+            # destination, so nothing is rolled back from here on: undoing the
+            # copies would lose any object whose source is already deleted. If a
+            # delete fails, the error is raised and a retry lists what is left
+            # under the source prefix and finishes the move.
+            for source_key, _ in copied_objects:
+                self.s3_client.delete_object(Bucket=self.bucket_name, Key=source_key)
+
+            # Clean up empty folder markers in the source path
+            self._cleanup_empty_folders(source_prefix)
+
+            return True
 
         except NoCredentialsError:
             raise BlobStorageError("AWS credentials not found") from None
@@ -554,6 +619,8 @@ class S3Provider(BlobStorageProvider):
             bool: True if deletion was successful, False otherwise
         """
         try:
+            path = validate_key(path)
+
             # Check if file exists before attempting deletion
             if not self.file_exists(path):
                 raise BlobStorageError(f"File not found: {path}")
@@ -586,6 +653,9 @@ class S3Provider(BlobStorageProvider):
             bool: True if deletion was successful, False otherwise
         """
         try:
+            # An empty or unsafe prefix would delete the whole bucket
+            prefix = validate_key(prefix)
+
             # Ensure prefix ends with / for proper folder handling
             if not prefix.endswith("/"):
                 prefix += "/"
@@ -661,6 +731,23 @@ class S3Provider(BlobStorageProvider):
             raise  # Re-raise blob storage exceptions
         except Exception as e:
             raise BlobStorageError(f"Folder delete operation failed: {str(e)}") from e
+
+    def _object_size(self, key: str) -> Optional[int]:
+        """Size in bytes of an object, or None when it does not exist."""
+        try:
+            response = self.s3_client.head_object(Bucket=self.bucket_name, Key=key)
+        except ClientError as e:
+            if e.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound"):
+                return None
+            raise
+        return int(response["ContentLength"])
+
+    def _delete_quietly(self, key: str) -> None:
+        """Best-effort delete used to undo a copy; a failure is only logged."""
+        try:
+            self.s3_client.delete_object(Bucket=self.bucket_name, Key=key)
+        except Exception as e:
+            logger.warning(f"Could not remove {key} after a failed move: {e}")
 
     def _cleanup_empty_folders(self, folder_prefix: str) -> None:
         """Clean up empty folder markers after moving folder contents.

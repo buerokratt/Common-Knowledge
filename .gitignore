@@ -21,3 +21,6 @@ scrapped-data
 .venv/
 .ruff_cache/
 .mypy_cache/
+
+# Production Vault config, made from vault/config/config.prod.hcl.example.
+vault/config/config.prod.hcl

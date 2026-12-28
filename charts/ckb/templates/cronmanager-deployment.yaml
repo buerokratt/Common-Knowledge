@@ -44,8 +44,10 @@ spec:
           volumeMounts:
             - name: dsl
               mountPath: /DSL
+              readOnly: true
             - name: scripts
               mountPath: /app/scripts
+              readOnly: true
             - name: constants-config
               mountPath: /app/constants.ini
               subPath: constants.ini

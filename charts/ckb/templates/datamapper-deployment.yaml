@@ -42,6 +42,7 @@ spec:
           volumeMounts:
             - name: dsl
               mountPath: /workspace/app/module
+              readOnly: true
       {{- end }}
       {{- if .Values.dataMapper.volumes.enabled }}
       volumes:

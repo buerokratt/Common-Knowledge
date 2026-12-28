@@ -15,6 +15,10 @@ spec:
       labels:
         app: {{ .Values.fileProcessing.nameOverride | default "file-processing" }}
     spec:
+      {{- with .Values.fileProcessing.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: {{ .Values.fileProcessing.nameOverride | default "file-processing" }}
           image: "{{ .Values.fileProcessing.image.repository }}:{{ .Values.fileProcessing.image.tag }}"
@@ -26,6 +30,24 @@ spec:
             {{- end }}
           ports:
             - containerPort: {{ .Values.fileProcessing.service.port }}
+          {{- with .Values.fileProcessing.probes }}
+          {{- if .enabled }}
+          livenessProbe:
+            httpGet:
+              path: {{ .path }}
+              port: {{ $.Values.fileProcessing.service.port }}
+            initialDelaySeconds: {{ .initialDelaySeconds }}
+            periodSeconds: {{ .periodSeconds }}
+            timeoutSeconds: {{ .timeoutSeconds }}
+            failureThreshold: {{ .failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: {{ .path }}
+              port: {{ $.Values.fileProcessing.service.port }}
+            periodSeconds: {{ .periodSeconds }}
+            timeoutSeconds: {{ .timeoutSeconds }}
+          {{- end }}
+          {{- end }}
           resources:
             {{- toYaml .Values.fileProcessing.resources | nindent 12 }}
           volumeMounts:
