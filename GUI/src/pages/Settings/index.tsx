@@ -62,6 +62,10 @@ const SourceSettings: FC = () => {
     extractImages: false,
   });
 
+  // Image extraction is inactive until OCR is supported: a source saved with it
+  // on can still be turned off, but once saved as off it cannot be enabled.
+  const [savedExtractImages, setSavedExtractImages] = useState(false);
+
   const [isInitialized, setIsInitialized] = useState(false);
 
   // Fetch source data
@@ -252,6 +256,7 @@ const SourceSettings: FC = () => {
         extractImages: sourceData.extractImages ?? false,
         ...parsedSettings,
       }));
+      setSavedExtractImages(sourceData.extractImages ?? false);
 
       setIsInitialized(true);
     }
@@ -272,7 +277,12 @@ const SourceSettings: FC = () => {
       qualityControl?: 'basic' | 'comprehensive' | null;
       extractImages?: boolean;
     }) => updateSourceScrapeInterval(baseId, cronSchedule, updateAutomatically, qualityControl, extractImages),
-    onSuccess: () => {
+    onSuccess: (_, { extractImages }) => {
+      if (!extractImages) {
+        setSavedExtractImages(false);
+        // Also drops a re-check made while the save was in progress.
+        setSettings((prev) => ({ ...prev, extractImages: false }));
+      }
       toast.open({
         type: 'success',
         title: t('global.notification'),
@@ -978,11 +988,16 @@ const SourceSettings: FC = () => {
               {t('knowledgeBase.imageExtraction')}
             </span>
             <div className="quality-control-standalone__options">
-              <label className="quality-control-standalone__item">
+              <label
+                className={`quality-control-standalone__item${
+                  savedExtractImages ? '' : ' quality-control-standalone__item--disabled'
+                }`}
+              >
                 <input
                   type="checkbox"
                   name="extractImages"
                   checked={settings.extractImages ?? false}
+                  disabled={!savedExtractImages}
                   onChange={(e) =>
                     setSettings((prev) => ({
                       ...prev,

@@ -1011,17 +1011,13 @@ const Agency: FC = () => {
                 {t('knowledgeBase.imageExtraction')}
               </span>
               <div className="quality-control-options__row">
-                <label className="quality-control-options__item">
+                {/* Inactive until image processing (OCR) is supported */}
+                <label className="quality-control-options__item quality-control-options__item--disabled">
                   <input
                     type="checkbox"
                     name="extractImages"
-                    checked={formData.extractImages}
-                    onChange={(e) =>
-                      setFormData((prev) => ({
-                        ...prev,
-                        extractImages: e.target.checked,
-                      }))
-                    }
+                    checked={false}
+                    disabled
                   />
                   <span>{t('knowledgeBase.extractImages')}</span>
                 </label>
@@ -1209,17 +1205,13 @@ const Agency: FC = () => {
                 {t('knowledgeBase.imageExtraction')}
               </span>
               <div className="quality-control-options__row">
-                <label className="quality-control-options__item">
+                {/* Inactive until image processing (OCR) is supported */}
+                <label className="quality-control-options__item quality-control-options__item--disabled">
                   <input
                     type="checkbox"
                     name="extractImages"
-                    checked={formData.extractImages}
-                    onChange={(e) =>
-                      setFormData((prev) => ({
-                        ...prev,
-                        extractImages: e.target.checked,
-                      }))
-                    }
+                    checked={false}
+                    disabled
                   />
                   <span>{t('knowledgeBase.extractImages')}</span>
                 </label>
