@@ -3,9 +3,71 @@ const cors = require("cors");
 const { Client } = require("@opensearch-project/opensearch");
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
+
+// Every endpoint except /health checks the caller's key first. A caller sends
+// its key in this header, and a request passes only if it holds the key of a
+// service allowed to call this one: the user-facing Ruuter or Ruuter-internal.
+const SERVICE_KEY_HEADER = "x-ruuter-service-key";
+
+// The keys come from the shared constants.ini, as for the other services, or
+// from the environment, which overrides it. Docker mounts it at
+// /app/constants.ini; locally it is read from the repository root. A later
+// file overrides an earlier one.
+function readConstants(files) {
+  const values = {};
+  for (const file of files) {
+    let text;
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim();
+      const eq = line.indexOf("=");
+      if (!line || line.startsWith("#") || eq < 0) continue;
+      values[line.slice(0, eq).trim().toUpperCase()] = line
+        .slice(eq + 1)
+        .trim()
+        .replace(/^["']|["']$/g, "");
+    }
+  }
+  return values;
+}
+
+const constants = readConstants([
+  path.join(__dirname, "..", "constants.ini"),
+  path.join(__dirname, "constants.ini"),
+]);
+// Unset keys are dropped, so they let no one in. Never logged.
+const allowedKeys = ["CKB_RUUTER_SERVICE_KEY", "CKB_RUUTER_INTERNAL_SERVICE_KEY"]
+  .map((name) => process.env[name] ?? constants[name] ?? "")
+  .filter((key) => key !== "")
+  .map((key) => Buffer.from(key));
+
+// A missing or empty header never matches, and neither does the literal
+// "[#...]" text a Ruuter sends when its constants.ini does not define the key.
+function isAllowedKey(sent) {
+  if (!sent || sent.startsWith("[#")) return false;
+  const sentBytes = Buffer.from(sent);
+  return allowedKeys.some(
+    (key) =>
+      key.length === sentBytes.length && crypto.timingSafeEqual(key, sentBytes),
+  );
+}
+
+function requireServiceKey(req, res, next) {
+  if (req.path === "/health") return next();
+  if (!isAllowedKey(req.get(SERVICE_KEY_HEADER))) {
+    return res.status(401).json({ error: "unauthorized" });
+  }
+  return next();
+}
 
 const app = express();
 app.use(cors());
+app.use(requireServiceKey);
 app.use(express.json({ limit: "10mb" })); // Support large bulk requests
 
 console.log("🚀 Starting Search Service...");

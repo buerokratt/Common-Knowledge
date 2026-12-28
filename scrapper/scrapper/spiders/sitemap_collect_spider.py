@@ -9,6 +9,7 @@ from api.models import SitemapCollectScrapperTask
 from scrapper.items import ScrappedItem
 from scrapper.spiders.base_spider import BaseSpider
 from scrapper.utils import is_archive_url
+from scrapper.ruuter_internal import ruuter_internal_headers
 
 
 class SitemapCollectSpider(BaseSpider):
@@ -129,6 +130,7 @@ class SitemapCollectSpider(BaseSpider):
             # of silently reappearing as a new record.
             already_exists = requests.get(
                 f"{self.settings.get('CKB_RUUTER_INTERNAL')}/source-file/get-source-file-exists-by-url",
+                headers=ruuter_internal_headers(),
                 params={"source_id": self.task.source_id, "url": response.url},
             ).json()["response"]
 

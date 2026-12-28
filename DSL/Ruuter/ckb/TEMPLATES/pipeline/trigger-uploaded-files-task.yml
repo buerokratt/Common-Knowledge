@@ -9,6 +9,8 @@ triggerScrapper:
   call: http.post
   args:
     url: "[#CKB_SCRAPPER_SERVICE]/uploaded-file"
+    headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_SERVICE_KEY]"
     contentType: json
     body:
       agency_id: ${agency_id}

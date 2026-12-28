@@ -30,6 +30,7 @@ zipAndUploadFolders:
   args:
     url: "[#CKB_FILE_MANAGER]/zip-and-upload-folders-async"
     headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_INTERNAL_SERVICE_KEY]"
       type: json
     body:
       folders:

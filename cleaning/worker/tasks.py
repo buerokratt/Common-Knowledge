@@ -34,7 +34,12 @@ from netguard.http import (
     ResponseTooSlowError,
 )
 
-from api.config import settings, get_vault_secrets, VaultSecrets
+from api.config import (
+    VaultSecrets,
+    get_vault_secrets,
+    ruuter_internal_headers,
+    settings,
+)
 from api.models import EntityToClean, SourceCleaningTask
 from worker.utils import (
     ERROR_TYPE_CLEANING,
@@ -2430,6 +2435,7 @@ def clean_file_task(entity: EntityToClean) -> None:
 
         r = requests.post(
             f"{settings.ckb_ruuter_internal}/pipeline/upload-file-sync",
+            headers=ruuter_internal_headers(),
             json={"source_file_path": cleaned_text_filename.as_posix()},
             timeout=ruuter_timeout,
         )
@@ -2460,6 +2466,7 @@ def clean_file_task(entity: EntityToClean) -> None:
 
         r = requests.post(
             f"{settings.ckb_ruuter_internal}/pipeline/upload-file-sync",
+            headers=ruuter_internal_headers(),
             json={"source_file_path": cleaned_metadata_filename.as_posix()},
             timeout=ruuter_timeout,
         )
@@ -2490,6 +2497,7 @@ def clean_file_task(entity: EntityToClean) -> None:
             try:
                 r = requests.post(
                     f"{settings.ckb_ruuter_internal}/pipeline/upload-file-sync",
+                    headers=ruuter_internal_headers(),
                     json={"source_file_path": img_path.as_posix()},
                     timeout=ruuter_timeout,
                 )
@@ -2516,6 +2524,7 @@ def clean_file_task(entity: EntityToClean) -> None:
         # accept the image_urls field so images are persisted in the DB.
         r = requests.post(
             f"{settings.ckb_ruuter_internal}/source-file/update-cleaned-file",
+            headers=ruuter_internal_headers(),
             json={
                 "base_id": entity.source_file_id,
                 "cleaned_data_url": uploaded_cleaned_text_url,
@@ -2583,6 +2592,7 @@ def _send_cleaning_report(
                 f.write(normalize_newlines(report.deterministic_text))
             r = requests.post(
                 f"{settings.ckb_ruuter_internal}/pipeline/upload-file-sync",
+                headers=ruuter_internal_headers(),
                 json={"source_file_path": deterministic_filename.as_posix()},
                 timeout=timeout,
             )
@@ -2621,6 +2631,7 @@ def _send_cleaning_report(
         }
         r = requests.post(
             f"{settings.ckb_ruuter_internal}/source-file/add-cleaning-report",
+            headers=ruuter_internal_headers(),
             json=payload,
             timeout=timeout,
         )
@@ -2652,6 +2663,7 @@ def clean_source_task(task: SourceCleaningTask) -> None:
         try:
             requests.post(
                 f"{settings.ckb_ruuter_internal}/source-file/update-scrapped-file-stop-scrapping",
+                headers=ruuter_internal_headers(),
                 json={"base_id": file.base_id, "status": "cleaning"},
                 timeout=30,
             )
@@ -2713,6 +2725,7 @@ def clean_source_task(task: SourceCleaningTask) -> None:
         try:
             upload_result = requests.post(
                 f"{settings.ckb_ruuter_internal}/pipeline/upload-file-sync",
+                headers=ruuter_internal_headers(),
                 json={"source_file_path": logs_path.as_posix()},
                 timeout=30,
             )
@@ -2725,6 +2738,7 @@ def clean_source_task(task: SourceCleaningTask) -> None:
     try:
         response = requests.post(
             f"{settings.ckb_ruuter_internal}/reports/update",
+            headers=ruuter_internal_headers(),
             json={
                 "baseId": task.source_run_report_base_id,
                 "scrapingFinishedAt": datetime.datetime.now(datetime.UTC).isoformat(),
@@ -2742,6 +2756,7 @@ def clean_source_task(task: SourceCleaningTask) -> None:
     try:
         requests.post(
             f"{settings.ckb_ruuter_internal}/source/update-status",
+            headers=ruuter_internal_headers(),
             json={"source_id": task.source_base_id, "status": "finished"},
             timeout=30,
         )
@@ -2751,6 +2766,7 @@ def clean_source_task(task: SourceCleaningTask) -> None:
     try:
         requests.post(
             f"{settings.ckb_ruuter_internal}/agency/update-zip-dirty",
+            headers=ruuter_internal_headers(),
             json={"sourceId": task.source_base_id, "agencyId": task.agency_base_id},
             timeout=30,
         )
@@ -2760,6 +2776,7 @@ def clean_source_task(task: SourceCleaningTask) -> None:
     try:
         requests.get(
             f"{settings.ckb_ruuter_internal}/pipeline/zip",
+            headers=ruuter_internal_headers(),
             timeout=300,
         )
     except requests.exceptions.RequestException as e:

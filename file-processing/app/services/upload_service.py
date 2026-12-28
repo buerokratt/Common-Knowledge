@@ -1,6 +1,7 @@
 import uuid
 import os
 import logging
+from pathlib import Path
 from typing import Optional, Dict
 from datetime import datetime, timedelta
 from app.schemas import (
@@ -13,9 +14,28 @@ from app.schemas import (
     FileContentUploadResponse,
 )
 from app.services.blob_storage import storage_provider, BlobStorageError
+from app.services.safe_paths import UnsafePathError, resolve_under_roots, validate_key
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+def local_source_path(source_file_path: str) -> str:
+    """Resolve a file to upload, keeping it inside the allowed local folders.
+
+    The scrapper and cleaning services send absolute paths under the scraped-data
+    volume; a relative path is read from source_path, as ``os.path.join`` did.
+    Anything that resolves elsewhere raises UnsafePathError.
+    """
+    roots = [Path(root).resolve() for root in settings.allowed_local_roots]
+    resolved = resolve_under_roots(source_file_path, roots)
+    # Checked again where the file is read, so the read site states it too.
+    if not any(resolved.is_relative_to(root) and resolved != root for root in roots):
+        raise UnsafePathError(
+            f"Path is outside the allowed folders: {source_file_path!r}"
+        )
+    return str(resolved)
+
 
 # In-memory task store
 _tasks: Dict[str, dict] = {}
@@ -74,9 +94,7 @@ def process_task(task_id: str) -> None:
     try:
         update_task(task_id, TaskStatus.PROCESSING)
 
-        full_source_path = os.path.join(
-            settings.source_path, task_data["source_file_path"]
-        )
+        full_source_path = local_source_path(task_data["source_file_path"])
 
         # Check if source file exists
         if not os.path.exists(full_source_path):
@@ -119,10 +137,23 @@ def generate_upload_urls(request: UploadUrlRequest) -> UploadUrlResponse:
         for file_info in request.files:
             path = file_info.path
             content_type = file_info.content_type
+            content_length = file_info.content_length
 
-            # Generate single upload URL with specific content type
+            # The size is signed into the URL, so it must be known and bounded
+            if content_length is None:
+                raise ValueError(f"content_length is required for {path}")
+            if content_length > settings.max_upload_bytes:
+                raise ValueError(
+                    f"{path} is {content_length} bytes; the limit is "
+                    f"{settings.max_upload_bytes} bytes"
+                )
+
+            # Generate single upload URL with specific content type and size
             upload_url_tuples = storage_provider.generate_upload_urls(
-                paths=[path], content_type=content_type, expires_in=request.expires_in
+                paths=[path],
+                content_type=content_type,
+                expires_in=request.expires_in,
+                content_length=content_length,
             )
 
             if upload_url_tuples:
@@ -144,7 +175,7 @@ def generate_upload_urls(request: UploadUrlRequest) -> UploadUrlResponse:
 def upload_file_sync(source_file_path: str) -> str:
     """Upload a file to blob storage synchronously."""
     try:
-        full_source_path = os.path.join(settings.source_path, source_file_path)
+        full_source_path = local_source_path(source_file_path)
 
         if not os.path.exists(full_source_path):
             raise ValueError(f"Source file not found: {full_source_path}")
@@ -174,14 +205,8 @@ def upload_file_content(request: FileContentUploadRequest) -> FileContentUploadR
         except Exception as e:
             raise ValueError(f"Invalid base64 content: {str(e)}") from e
 
-        # Clean the file_path - remove any s3:// prefix if present
-        clean_file_path = request.file_path
-        if clean_file_path.startswith("s3://"):
-            parts = clean_file_path.replace("s3://", "").split("/", 1)
-            if len(parts) > 1:
-                clean_file_path = parts[1]
-            else:
-                clean_file_path = parts[0]
+        # Strip any s3://bucket/ prefix and refuse unsafe keys
+        clean_file_path = validate_key(request.file_path)
 
         # Upload content to blob storage
         blob_storage_path = storage_provider.upload_file_content(

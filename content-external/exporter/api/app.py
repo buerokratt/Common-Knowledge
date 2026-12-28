@@ -56,6 +56,7 @@ from exporter.api.models import (
     OperationRequest,
     OperationStarted,
 )
+from exporter.api.service_keys import require_service_key
 from exporter.services.agency_guard import (
     MultipleAgenciesError,
     check_single_agency_at_startup,
@@ -142,7 +143,9 @@ def build_export_schedule(settings: Settings) -> ExportSchedule:
     """The export timer, over CKB's Ruuter-internal. A function so tests can
     put a fake CKB behind it."""
     return ExportSchedule(
-        RuuterScheduleClient(settings.ckb_ruuter_internal),
+        RuuterScheduleClient(
+            settings.ckb_ruuter_internal, settings.content_external_service_key
+        ),
         interval_seconds=settings.export_schedule_interval_seconds,
         poll_seconds=settings.export_schedule_poll_seconds,
     )
@@ -186,7 +189,12 @@ def _schedule_summary(status: ScheduleStatus) -> ExportScheduleSummary:
     return ExportScheduleSummary(**asdict(status))
 
 
-@app.post("/schedule/start")
+# Every endpoint but /health checks the caller's key first
+# (exporter/api/service_keys.py).
+_KEY_CHECK = [Depends(require_service_key)]
+
+
+@app.post("/schedule/start", dependencies=_KEY_CHECK)
 def schedule_start(
     schedule: Annotated[ExportSchedule, Depends(get_export_schedule)],
 ) -> ExportScheduleSummary:
@@ -200,7 +208,7 @@ def schedule_start(
     return _schedule_summary(schedule.activate("ckb_sync"))
 
 
-@app.post("/schedule/stop")
+@app.post("/schedule/stop", dependencies=_KEY_CHECK)
 def schedule_stop(
     schedule: Annotated[ExportSchedule, Depends(get_export_schedule)],
 ) -> ExportScheduleSummary:
@@ -209,7 +217,7 @@ def schedule_stop(
     return _schedule_summary(schedule.deactivate("ckb_sync"))
 
 
-@app.post("/export_agency_async")
+@app.post("/export_agency_async", dependencies=_KEY_CHECK)
 def export_agency_async(
     request: Request,
     body: ExportRequest,
@@ -283,7 +291,7 @@ def _start_export(
     )
 
 
-@app.post("/drain_deletions")
+@app.post("/drain_deletions", dependencies=_KEY_CHECK)
 def drain_deletions(
     request: Request,
     body: DrainRequest,
@@ -305,7 +313,7 @@ def drain_deletions(
         return _start_operation(request, task, settings, work_dir)
 
 
-@app.post("/reconcile_async")
+@app.post("/reconcile_async", dependencies=_KEY_CHECK)
 def reconcile_async(
     request: Request,
     body: OperationRequest,
