@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import socket
 import struct
 import threading
@@ -45,6 +46,18 @@ _HOP_BY_HOP = frozenset(
 
 class _BadRequestError(ValueError):
     """Not a request this proxy handles."""
+
+
+class _TooMuchDataError(OSError):
+    """The server sent more than the proxy lets through on one connection."""
+
+
+class _SizeLimit:
+    """How much one connection may receive, and how many went over it."""
+
+    def __init__(self, max_bytes: int) -> None:
+        self.max_bytes = max_bytes
+        self.exceeded = 0
 
 
 def _split_authority(authority: str, default_port: int | None) -> tuple[str, int]:
@@ -141,8 +154,18 @@ def _reset(writer: asyncio.StreamWriter) -> None:
     writer.transport.abort()
 
 
-async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+async def _pump(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    limit: _SizeLimit | None = None,
+) -> None:
+    received = 0
     while chunk := await reader.read(_CHUNK_BYTES):
+        received += len(chunk)
+        if limit is not None and received > limit.max_bytes:
+            # Before the client can notice: it may ask right away.
+            limit.exceeded += 1
+            raise _TooMuchDataError("too much data")
         writer.write(chunk)
         await writer.drain()
     if writer.can_write_eof():
@@ -172,7 +195,9 @@ async def _upload(client: asyncio.StreamReader, server: asyncio.StreamWriter) ->
 
 
 async def _forward_response(
-    reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    limit: _SizeLimit | None,
 ) -> None:
     while True:
         status_line, *headers = await _read_head(reader)
@@ -183,11 +208,13 @@ async def _forward_response(
         # 1xx responses come before the actual one.
         if not parts[1].startswith(b"1"):
             break
-    await _pump(reader, writer)
+    await _pump(reader, writer, limit)
 
 
 async def _relay(
-    client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter
+    client_reader: asyncio.StreamReader,
+    client_writer: asyncio.StreamWriter,
+    limit: _SizeLimit | None,
 ) -> None:
     async with asyncio.timeout(HEAD_TIMEOUT_SECONDS):
         first_line, *headers = await _read_head(client_reader)
@@ -215,20 +242,20 @@ async def _relay(
     try:
         if tunnel:
             client_writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
-            response = _pump(server_reader, client_writer)
+            response = _pump(server_reader, client_writer, limit)
         else:
             # Origin form: many servers do not accept an absolute URL here.
             line = f"{method} {path} {version}".encode("latin-1")
             server_writer.write(_close_after(line, headers))
-            response = _forward_response(server_reader, client_writer)
+            response = _forward_response(server_reader, client_writer, limit)
         download = asyncio.create_task(response)
         upload = asyncio.create_task(_upload(client_reader, server_writer))
         try:
             await asyncio.wait({download, upload}, return_when=asyncio.FIRST_COMPLETED)
             # Only a limit if the browser is gone: a server that never answers
             # would otherwise hold its connection until the process ends.
-            limit = None if download.done() else AFTER_CLIENT_CLOSED_SECONDS
-            async with asyncio.timeout(limit):
+            seconds = None if download.done() else AFTER_CLIENT_CLOSED_SECONDS
+            async with asyncio.timeout(seconds):
                 await download
         except OSError:
             # The response was cut off. A regular close could make the browser
@@ -243,13 +270,17 @@ async def _relay(
         server_writer.close()
 
 
-async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+async def _handle(
+    limit: _SizeLimit | None,
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+) -> None:
     with contextlib.suppress(
         BlockedDestinationError,
         ValueError,
         OSError,  # includes TimeoutError
     ):
-        await _relay(reader, writer)
+        await _relay(reader, writer, limit)
     writer.close()
 
 
@@ -257,10 +288,18 @@ class GuardedProxy:
     """The proxy on a free 127.0.0.1 port, in a thread of its own.
 
     The own thread keeps it answering while the caller's event loop is busy.
+
+    A connection that receives more than *max_response_bytes* is cut off. For
+    https the proxy cannot tell responses apart: all that use the same
+    connection count together.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, max_response_bytes: int | None = None) -> None:
         self.port = 0
+        self._limit = (
+            None if max_response_bytes is None else _SizeLimit(max_response_bytes)
+        )
+        self._handle = functools.partial(_handle, self._limit)
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(
             target=self._loop.run_forever, name="guarded-proxy", daemon=True
@@ -270,10 +309,15 @@ class GuardedProxy:
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
 
+    @property
+    def cut_offs(self) -> int:
+        """How many connections were cut off so far for receiving too much."""
+        return self._limit.exceeded if self._limit else 0
+
     def start(self) -> None:
         self._thread.start()
         server = asyncio.run_coroutine_threadsafe(
-            asyncio.start_server(_handle, "127.0.0.1", 0, limit=MAX_HEAD_BYTES),
+            asyncio.start_server(self._handle, "127.0.0.1", 0, limit=MAX_HEAD_BYTES),
             self._loop,
         ).result()
         self.port = server.sockets[0].getsockname()[1]

@@ -5,7 +5,7 @@ import contextlib
 from collections.abc import Iterable
 from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
-from weakref import WeakSet
+from weakref import WeakKeyDictionary, WeakSet
 
 import requests
 from bs4 import BeautifulSoup
@@ -22,14 +22,18 @@ from scrapy.http import Response
 from twisted.python.failure import Failure
 
 from api.models import BaseObject
+from netguard.http import ResponseTooLargeError
 from scrapper.items import FileItem, MetadataItem, Metadata, ScrappedItem
-from scrapper.outbound import DestinationRefusedError
+from scrapper.outbound import DestinationRefusedError, note_cut_offs, was_cut_off
 from scrapper.utils import send_error, is_archive_url
 
 
 READ_PAGE_ATTEMPTS = 3
 # What the text of a page can depend on, unlike images, styles and fonts.
 CONTENT_RESOURCES = {"document", "script", "xhr", "fetch"}
+# How the browser reports a connection that the proxy cut off. Addresses the
+# proxy refuses give other errors.
+CUT_OFF_ERRORS = ("ERR_CONNECTION_RESET", "ERR_CONNECTION_CLOSED", "ERR_HTTP2_")
 
 
 class BaseSpider(Spider):
@@ -45,6 +49,7 @@ class BaseSpider(Spider):
         self.ua = UserAgent(platforms="desktop")
         self.report_id = None
         self.incomplete_pages: WeakSet[Page] = WeakSet()
+        self.page_requests: WeakKeyDictionary[Page, Request] = WeakKeyDictionary()
 
         task = kwargs.get("task")
         if isinstance(task, BaseObject):
@@ -69,8 +74,9 @@ class BaseSpider(Spider):
         return {
             "playwright": True,
             "playwright_include_page": True,
+            "playwright_page_init_callback": self.on_page_opened,
             "playwright_page_event_handlers": {
-                "requestfailed": "report_blocked_content",
+                "requestfailed": "report_lost_content",
             },
             "playwright_page_goto_kwargs": {
                 "timeout": 30_000,
@@ -83,14 +89,19 @@ class BaseSpider(Spider):
             },
         }
 
-    def report_blocked_content(self, request: PlaywrightRequest) -> None:
-        """Note, once per page, content lost to an invalid certificate.
+    async def on_page_opened(self, page: Page, request: Request) -> None:
+        self.page_requests[page] = request
+        note_cut_offs(request, self.settings)
+
+    def report_lost_content(self, request: PlaywrightRequest) -> None:
+        """Note, once per page, content lost to an invalid certificate or the size limit.
 
         The page itself still loads, so nothing else shows that it is incomplete.
         """
-        if (
-            "ERR_CERT_" not in (request.failure or "")
-            or request.resource_type not in CONTENT_RESOURCES
+        error = request.failure or ""
+        bad_certificate = "ERR_CERT_" in error
+        if request.resource_type not in CONTENT_RESOURCES or not (
+            bad_certificate or any(name in error for name in CUT_OFF_ERRORS)
         ):
             return
         try:
@@ -102,12 +113,19 @@ class BaseSpider(Spider):
             return  # the page itself, which fails and is reported as such
         if page in self.incomplete_pages:
             return
+        if bad_certificate:
+            reason = "an invalid certificate"
+        else:
+            page_request = self.page_requests.get(page)
+            if page_request is None or not was_cut_off(page_request, self.settings):
+                return  # the site itself closed the connection
+            reason = "the size limit"
         self.incomplete_pages.add(page)
         self.log_error_to_source_run_page(
             page.url,
             "scrapper",
             f"Content from {urlsplit(request.url).netloc} was not loaded because of "
-            "an invalid certificate, the page may be incomplete",
+            f"{reason}, the page may be incomplete",
         )
 
     def get_headers(self) -> dict:
@@ -189,10 +207,12 @@ class BaseSpider(Spider):
             with contextlib.suppress(PlaywrightError):
                 await page.close()
 
-        for next_request in self.after_failure(request):
+        for next_request in self.after_failure(request, failure.value):
             yield next_request
 
-    def after_failure(self, request: Request) -> Iterable[Request]:
+    def after_failure(
+        self, request: Request, error: BaseException | None = None
+    ) -> Iterable[Request]:
         """Called when *request* got no usable response; returns what to do next."""
         return ()
 
@@ -271,6 +291,18 @@ class BaseSpider(Spider):
 
         # Use rendered HTML if available, otherwise use response.body
         body_to_save = rendered_html.encode("utf-8") if rendered_html else response.body
+
+        # The download handler checked the page as it was when it had loaded;
+        # scripts may have added to it since.
+        max_bytes = self.settings.getint("DOWNLOAD_MAXSIZE")
+        if len(body_to_save) > max_bytes:
+            error = ResponseTooLargeError(f"body larger than {max_bytes} bytes")
+            response.meta["content_lost"] = True
+            response.meta["content_error"] = error
+            self.log_error_to_source_run_page(
+                response.request or response.url, "scrapper", str(error)
+            )
+            return
 
         if file_extension == ".html":
             soup = BeautifulSoup(body_to_save, "lxml")

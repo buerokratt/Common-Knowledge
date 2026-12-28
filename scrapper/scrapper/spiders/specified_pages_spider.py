@@ -4,15 +4,19 @@ from typing import Any
 
 import requests
 from scrapy import Request
+from scrapy.exceptions import DownloadCancelledError
 from scrapy.http import Response
 
 from api.models import ApiFileToScrape, LinkToScrape, SpecifiedLinksScrapeTask
 from netguard import host_of
+from netguard.http import ResponseTooLargeError
 from scrapper.items import ScrappedItem
 from scrapper.spiders.base_spider import BaseSpider
 
 # A site that is down would otherwise be tried page by page, for hours.
 MAX_FAILURES_IN_A_ROW = 20
+# From the browser and the direct download, and from Scrapy's own download.
+TOO_LARGE_ERRORS = (ResponseTooLargeError, DownloadCancelledError)
 STATUS_UPDATE_TIMEOUT_SECONDS = 30
 
 SourceFile = LinkToScrape | ApiFileToScrape
@@ -89,13 +93,19 @@ class SpecifiedPagesSpider(BaseSpider):
         hashed = request.meta["source_file"].hash
         self.update_file_status(request, "finished" if hashed else "failed")
 
-    def after_failure(self, request: Request) -> Iterator[Request]:
+    def after_failure(
+        self, request: Request, error: BaseException | None = None
+    ) -> Iterator[Request]:
         self.settle_failed_file(request)
         self.check_source_is_stopping()
         group = self.failure_group(request)
-        self.failures_in_a_row[group] += 1
-        if self.failures_in_a_row[group] == MAX_FAILURES_IN_A_ROW:
-            self.give_up(request)
+        if isinstance(error, TOO_LARGE_ERRORS):
+            # The site works, only this file is not wanted.
+            self.failures_in_a_row[group] = 0
+        else:
+            self.failures_in_a_row[group] += 1
+            if self.failures_in_a_row[group] == MAX_FAILURES_IN_A_ROW:
+                self.give_up(request)
         yield from self.next_request()
 
     def give_up(self, request: Request) -> None:
@@ -157,7 +167,8 @@ class SpecifiedPagesSpider(BaseSpider):
             yield obj
 
         if response.meta.get("content_lost"):
-            for next_request in self.after_failure(request):
+            error = response.meta.get("content_error")
+            for next_request in self.after_failure(request, error):
                 yield next_request
             return
         self.failures_in_a_row[self.failure_group(request)] = 0

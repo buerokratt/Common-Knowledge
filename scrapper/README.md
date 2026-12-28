@@ -169,6 +169,7 @@ Service endpoints are read from the repo-root `constants.ini` (shared with Ruute
 - `CELERY_RESULT_BACKEND`: Celery result backend URL
 - `S3_ENDPOINT_URL` (scrapper-celery): the object storage uploaded files are fetched from, same value as for file-processing. The scrapper only connects to public addresses; this host and port is the one exception, and only for uploaded files. If the storage is not public and this is not set, scraping uploaded files fails.
 - `SCRAPPER_IGNORE_HTTPS_ERRORS` (scrapper-celery): `true` accepts invalid HTTPS certificates, for every site and for the object storage, but not for the eesti.ee API. Default `false`: such a page fails like any other page that cannot be loaded, and content from an earlier run is kept. Only for sites whose certificate cannot be fixed.
+- `SCRAPPER_MAX_PAGES`, `SCRAPPER_MAX_CRAWL_HOURS`, `SCRAPPER_MAX_DEPTH`, `SCRAPPER_MAX_FILE_MB` (scrapper-celery): see [Limits](#limits).
 - `SSL_CERT_FILE` (scrapper-celery): only needed if the object storage uses HTTPS with a certificate from a private CA. Path to that CA's certificate (PEM) in the container; it is used for uploaded files only. Mount the file with `scrapperCelery.extraVolumes` and `extraVolumeMounts` in Helm, or a volume in docker-compose, where the path is set as `SCRAPPER_CA_FILE` in `.env`.
 
 ## Outbound Requests
@@ -178,6 +179,23 @@ The scrapper only fetches from public addresses, see `scrapper/outbound.py`. A U
 `robots.txt` is obeyed when a site is searched for pages (sitemap collection). It is not checked for pages an administrator listed, for uploaded files, or when stored pages are refreshed.
 
 If part of a page (a script, a request or a frame) comes from a host with an invalid certificate, the source run page says so. Content stored by an earlier run is kept; a page without any is stored as it is. A page that always loads such a part is therefore not updated until the certificate is fixed.
+
+## Limits
+
+| Variable | Default | Applies to |
+|---|---|---|
+| `SCRAPPER_MAX_PAGES` | 5000 | Pages loaded in one sitemap collection run. `0`: no limit |
+| `SCRAPPER_MAX_CRAWL_HOURS` | 12 | Length of one sitemap collection run. `0`: no limit |
+| `SCRAPPER_MAX_DEPTH` | 50 | Links followed one after another from the start page, in sitemap collection. `0`: no limit |
+| `SCRAPPER_MAX_FILE_MB` | 50 | Size of one page or file, for every site and for uploaded files, but not for the eesti.ee API. At least 1 |
+
+A change takes effect when the scrapper-celery container is restarted. When a run reaches one of the first three limits, the source run page says so, and the pages found until then are kept. Pages nearest to the start page are loaded first. Every run starts from the start page again and also counts pages that are already stored, so a site with more pages than the limit needs a higher limit.
+
+Links that `robots.txt` forbids do not count as pages. At most ten times as many links as `SCRAPPER_MAX_PAGES` are queued in one run, so that they do not fill the memory; with `0` there is no such limit. With an invalid value the worker does not start.
+
+A file that is too large fails, and the run goes on with the next one. A browser connection that receives more than four times the file size, but at least 200 MB, is cut off. A page that loses a script, a request or a frame to that is treated like one with an invalid certificate in it (see [Outbound Requests](#outbound-requests)): the source run page says so and content from an earlier run is kept.
+
+Not covered by these limits: a small compressed page can unpack to a very large one. Only a memory limit on the container helps against that.
 
 ## Tests
 

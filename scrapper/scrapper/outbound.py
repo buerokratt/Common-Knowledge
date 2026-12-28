@@ -44,6 +44,10 @@ if TYPE_CHECKING:
 
 RESOLVE_ATTEMPTS = 3
 RESOLVE_RETRY_SECONDS = 2.0
+# A connection may carry a page with its images and scripts, so it may receive
+# more than the largest file, and never less than a heavy page needs.
+CONNECTION_SIZE_FACTOR = 4
+MIN_CONNECTION_BYTES = 200 * 1024 * 1024
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -139,22 +143,47 @@ class GuardedResolver(CachingThreadedResolver):
 
 
 @functools.cache
-def _browser_proxy() -> GuardedProxy:
+def _proxy(max_response_bytes: int) -> GuardedProxy:
     """One proxy per process, running until the process ends."""
-    proxy = GuardedProxy()
+    proxy = GuardedProxy(max_response_bytes)
     proxy.start()
     return proxy
 
 
-def guarded_launch_options(options: dict) -> dict:
+def _browser_proxy(settings: BaseSettings) -> GuardedProxy:
+    return _proxy(
+        max(
+            CONNECTION_SIZE_FACTOR * settings.getint("DOWNLOAD_MAXSIZE"),
+            MIN_CONNECTION_BYTES,
+        )
+    )
+
+
+def note_cut_offs(request: Request, settings: BaseSettings) -> None:
+    """Call when the browser page for *request* is opened; see was_cut_off."""
+    request.meta["cut_offs_before"] = _browser_proxy(settings).cut_offs
+
+
+def was_cut_off(request: Request, settings: BaseSettings) -> bool:
+    """Whether the proxy cut off a connection since the page was opened.
+
+    The browser reports that like any other network error. Only one page is open
+    at a time (PLAYWRIGHT_MAX_PAGES_PER_CONTEXT), so it belongs to *request*.
+    """
+    before = request.meta.get("cut_offs_before")
+    return before is not None and _browser_proxy(settings).cut_offs > before
+
+
+def guarded_launch_options(options: dict, settings: BaseSettings) -> dict:
     """Playwright launch options that send all browser traffic to the proxy.
 
     Playwright also routes loopback addresses through a configured proxy, which
-    Chromium alone would not. WebRTC is told not to use UDP around it.
+    Chromium alone would not. WebRTC is told not to use UDP around it. The proxy
+    cuts off a connection that receives too much, see was_cut_off.
     """
     return {
         **options,
-        "proxy": {"server": _browser_proxy().url},
+        "proxy": {"server": _browser_proxy(settings).url},
         "args": [
             *options.get("args", []),
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",

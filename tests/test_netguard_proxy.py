@@ -252,3 +252,33 @@ def test_dead_address_does_not_hold_up_the_page(
     answer = send(proxy, b"GET http://site.test:%d/ HTTP/1.1\r\n\r\n" % site.port)
     assert answer.endswith(b"ok")
     assert time.monotonic() - start < 3
+
+
+@pytest.mark.parametrize("tunnel", [False, True])
+def test_cuts_off_too_much_data(
+    monkeypatch: pytest.MonkeyPatch, site: _Server, tunnel: bool
+) -> None:
+    monkeypatch.setattr(netguard.proxy, "resolve_public", lambda host, port: [SITE_IP])
+    site.response = b"HTTP/1.1 200 OK\r\n\r\n" + b"x" * 500_000
+    target = b"site.test:%d" % site.port
+    head = (
+        b"CONNECT " + target + b" HTTP/1.1\r\n\r\nhello"
+        if tunnel
+        else b"GET http://" + target + b"/ HTTP/1.1\r\n\r\n"
+    )
+    for limit, complete in ((600_000, True), (100_000, False)):
+        proxy = GuardedProxy(max_response_bytes=limit)
+        proxy.start()
+        received = 0
+        try:
+            with socket.create_connection(("127.0.0.1", proxy.port), 5) as conn:
+                conn.sendall(head)
+                while chunk := conn.recv(65536):
+                    received += len(chunk)
+            assert complete
+        except ConnectionResetError:
+            assert not complete
+        finally:
+            proxy.stop()
+        assert (received >= 500_000) == complete
+        assert proxy.cut_offs == (0 if complete else 1)
