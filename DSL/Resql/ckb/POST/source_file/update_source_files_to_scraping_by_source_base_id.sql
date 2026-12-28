@@ -20,7 +20,7 @@ declaration:
         description: "url to run"
       - field: hash
         type: string
-        description: "current scraped data hash"
+        description: "scraped data hash, empty if that version was never cleaned"
 */
 WITH latest AS (
     SELECT sf.*
@@ -46,7 +46,21 @@ SELECT
     ) as copy_result,
     latest.base_id as id,
     latest.url,
-    latest.original_data_hash as hash,
+    -- An unchanged hash makes the scrapper skip the file as finished, so it is
+    -- only returned if this version was cleaned. A stopped run leaves files in
+    -- `scraping`; for those the status before it counts.
+    CASE
+        WHEN latest.cleaned_data_url IS NOT NULL AND (
+            SELECT previous.status
+            FROM data_collection.source_file previous
+            WHERE previous.base_id = latest.base_id
+                AND previous.status <> 'scraping'
+            ORDER BY previous.updated_at DESC
+            LIMIT 1
+        ) = 'finished'
+            THEN latest.original_data_hash
+        ELSE ''
+    END AS hash,
     latest.source_base_id,
     latest.agency_base_id,
     latest.source_base_id as "sourceBaseId",

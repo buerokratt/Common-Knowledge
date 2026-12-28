@@ -37,7 +37,7 @@ jobs:
         env:
           PYTHONPATH: "cleaning:."
         run: |
-          uv run pytest tests/test_tasks.py tests/test_netguard.py \
+          uv run pytest tests/test_tasks.py tests/test_netguard.py tests/test_netguard_proxy.py \
             -v \
             --tb=short \
             --cov=cleaning \

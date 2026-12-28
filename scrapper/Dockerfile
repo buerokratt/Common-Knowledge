@@ -19,6 +19,10 @@ COPY pyproject.toml uv.lock /app/
 RUN uv sync --frozen --no-dev --no-install-project --extra scrapper
 
 COPY scrapper/ /app/
+# Shared outbound-request guard (also used by cleaning). Outside /app, because
+# docker-compose mounts ./scrapper over it.
+COPY netguard/ /opt/shared/netguard/
+ENV PYTHONPATH=/opt/shared
 
 FROM build AS server
 

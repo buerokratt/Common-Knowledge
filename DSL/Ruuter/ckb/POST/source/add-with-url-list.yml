@@ -43,6 +43,39 @@ extractRequestData:
     urls: "${incoming.body.urls}"
     urls_json: "${JSON.stringify(incoming.body.urls)}"
 
+# Early feedback only: the scrapper checks where every request really goes.
+# Entries of urls are not checked here; a refused one fails on its own.
+validateUrl:
+  switch:
+    - condition: "${!(url != null && (url.toLowerCase().startsWith('http://') || url.toLowerCase().startsWith('https://')))}"
+      next: returnInvalidUrl
+  next: extractUrlHost
+
+extractUrlHost:
+  assign:
+    url_authority: "${url.split('/')[2].split('?')[0].split('#')[0]}"
+    url_host: "${url.split('/')[2].split('?')[0].split('#')[0].split(':')[0].toLowerCase()}"
+
+# Refused: a login in the URL, an IP address (the last label of an IPv4 address
+# is a number, IPv6 starts with "["), localhost and names without a dot.
+validateUrlHost:
+  switch:
+    - condition: "${url_authority.includes('@') || url_authority.startsWith('[') || !url_host.includes('.') || !isNaN(url_host.split('.').pop()) || url_host.endsWith('.localhost')}"
+      next: returnInvalidUrl
+  next: createSource
+
+returnInvalidUrl:
+  assign:
+    errorResponse:
+      code: "INVALID_URL"
+      error: "Invalid URL"
+  next: returnInvalidUrlResponse
+
+returnInvalidUrlResponse:
+  return: ${errorResponse}
+  status: 400
+  next: end
+
 createSource:
   call: http.post
   args:

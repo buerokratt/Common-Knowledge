@@ -395,3 +395,22 @@ names: Kubernetes keeps the last duplicate, which would override them.
   value: "pyamqp://$(RABBITMQ_USER):$(RABBITMQ_PASSWORD)@{{ .Values.rabbitmq.nameOverride }}:{{ .Values.rabbitmq.service.amqpPort }}/{{ .Values.rabbitmq.auth.vhost }}"
 {{- end -}}
 {{- end -}}
+
+{{/*
+S3_ENDPOINT_URL for the scrapper: the object storage uploaded files are fetched
+from, and the only address it may reach that is not public. Taken from
+fileProcessing.env, which signs the URLs, so the two cannot differ. An entry in
+scrapperCelery.env is used instead if there is one.
+*/}}
+{{- define "ckb.scrapper.objectStorageEnv" -}}
+{{- $own := false -}}
+{{- range .Values.scrapperCelery.env }}{{ if eq .name "S3_ENDPOINT_URL" }}{{ $own = true }}{{ end }}{{ end -}}
+{{- if not $own -}}
+{{- range .Values.fileProcessing.env }}
+{{- if eq .name "S3_ENDPOINT_URL" -}}
+- name: S3_ENDPOINT_URL
+  value: {{ .value | quote }}
+{{- end }}
+{{- end }}
+{{- end -}}
+{{- end -}}

@@ -11,6 +11,7 @@ from scrapper.ruuter_internal import ruuter_internal_headers
 
 class UploadedFileSpider(SpecifiedPagesSpider):
     name = "uploaded_file"
+    uses_object_storage = True
 
     def get_meta(self) -> dict:
         """
@@ -23,13 +24,12 @@ class UploadedFileSpider(SpecifiedPagesSpider):
         self, response: Response, **kwargs: object
     ) -> AsyncIterator[ScrappedItem | Request]:
         assert response.request is not None
-        base_id, _ = self.get_base_id_and_hash(response.request.url)
 
         requests.post(
             f"{self.settings.get('CKB_RUUTER_INTERNAL')}/pipeline/delete-file-sync",
             headers=ruuter_internal_headers(),
             json={
-                "source_file_id": base_id,
+                "source_file_id": response.request.meta["source_file"].id,
             },
         )
 

@@ -78,6 +78,7 @@ def send_error(
             "agency_base_id": agency_base_id,
             "source_run_report_base_id": source_run_report_base_id,
         },
+        timeout=30,
     )
 
 

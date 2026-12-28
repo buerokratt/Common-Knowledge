@@ -38,9 +38,26 @@ extractRequestData:
     quality_control: "${incoming.body.qualityControl != null && incoming.body.qualityControl != '' ? incoming.body.qualityControl : ''}"
     extract_images: "${incoming.body.extractImages == true}"
 
+# Early feedback only: the scrapper checks where every request really goes.
+# An API source has no URL.
 validateUrl:
   switch:
-    - condition: "${type == 'url_to_scrape' && !(url != null && (url.startsWith('http://') || url.startsWith('https://')))}"
+    - condition: "${type == 'api' && url == null}"
+      next: createSource
+    - condition: "${!(url != null && (url.toLowerCase().startsWith('http://') || url.toLowerCase().startsWith('https://')))}"
+      next: returnInvalidUrl
+  next: extractUrlHost
+
+extractUrlHost:
+  assign:
+    url_authority: "${url.split('/')[2].split('?')[0].split('#')[0]}"
+    url_host: "${url.split('/')[2].split('?')[0].split('#')[0].split(':')[0].toLowerCase()}"
+
+# Refused: a login in the URL, an IP address (the last label of an IPv4 address
+# is a number, IPv6 starts with "["), localhost and names without a dot.
+validateUrlHost:
+  switch:
+    - condition: "${url_authority.includes('@') || url_authority.startsWith('[') || !url_host.includes('.') || !isNaN(url_host.split('.').pop()) || url_host.endsWith('.localhost')}"
       next: returnInvalidUrl
   next: createSource
 
