@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 import requests
 
 from scrapper.items import ScrappedItem
+from scrapper.ruuter_internal import ruuter_internal_headers
 
 if typing.TYPE_CHECKING:
     from scrapper.spiders.base_spider import BaseSpider
@@ -67,6 +68,7 @@ def send_error(
     scraped_at = datetime.datetime.now(datetime.UTC).isoformat()
     requests.post(
         f"{ruuter_internal}/reports/logs/add",
+        headers=ruuter_internal_headers(),
         json={
             "url": url,
             "scraped_at": scraped_at,

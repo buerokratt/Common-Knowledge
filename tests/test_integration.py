@@ -20,6 +20,7 @@ import pytest
 import requests
 
 from conftest import (
+    CLEANING_KEY_HEADERS,
     FIXTURES_DIR,
     TEST_SCRAPPED_DIR,
     make_entity_payload,
@@ -35,7 +36,12 @@ from conftest import (
 def _clean_file(
     cleaning_url: str, payload: dict, timeout: int = 120
 ) -> requests.Response:
-    return requests.post(f"{cleaning_url}/clean_file", json=payload, timeout=timeout)
+    return requests.post(
+        f"{cleaning_url}/clean_file",
+        json=payload,
+        headers=CLEANING_KEY_HEADERS,
+        timeout=timeout,
+    )
 
 
 def _get_calls(mock_ruuter_url: str) -> list[dict]:
@@ -444,7 +450,10 @@ class TestCleanSourceAsyncEndToEnd:
 
         start = time.monotonic()
         r = requests.post(
-            f"{cleaning_url}/clean_source_async", json=payload, timeout=10
+            f"{cleaning_url}/clean_source_async",
+            json=payload,
+            headers=CLEANING_KEY_HEADERS,
+            timeout=10,
         )
         elapsed = time.monotonic() - start
 

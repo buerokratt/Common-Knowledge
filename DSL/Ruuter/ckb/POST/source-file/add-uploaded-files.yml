@@ -92,6 +92,7 @@ requestDownloadUrls:
   args:
     url: "[#CKB_FILE_MANAGER]/download-urls"
     headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_SERVICE_KEY]"
       Content-Type: application/json
       accept: application/json
     body:
