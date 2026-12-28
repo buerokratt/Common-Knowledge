@@ -232,10 +232,16 @@ def test_domain_constant_ships_empty() -> None:
     assert constants()["BUROKRATT_CHATBOT_WIDGET_DOMAIN_ID"] == ""
 
 
+def placeholders(path: Path) -> set[str]:
+    """The [#NAME] constants a DSL uses, except service keys: each deployment
+    supplies those, and the repo's constants.ini never defines them."""
+    used = set(re.findall(r"\[#(\w+)\]", path.read_text(encoding="utf-8")))
+    return {name for name in used if not name.endswith("_SERVICE_KEY")}
+
+
 @pytest.mark.parametrize("path", [TEMPLATE, *(FLOWS_DIR / flow for flow in FLOWS)])
 def test_every_placeholder_is_defined(path: Path) -> None:
-    used = set(re.findall(r"\[#(\w+)\]", path.read_text(encoding="utf-8")))
-    assert used <= constants().keys()
+    assert placeholders(path) <= constants().keys()
 
 
 # --- the timer's two flows: sync (manual re-check) and status (polled) ------
@@ -290,5 +296,4 @@ def test_status_reads_the_gate_and_calls_nothing_back() -> None:
 
 @pytest.mark.parametrize("path", [SYNC, STATUS])
 def test_timer_flow_placeholders_are_defined(path: Path) -> None:
-    used = set(re.findall(r"\[#(\w+)\]", path.read_text(encoding="utf-8")))
-    assert used <= constants().keys()
+    assert placeholders(path) <= constants().keys()

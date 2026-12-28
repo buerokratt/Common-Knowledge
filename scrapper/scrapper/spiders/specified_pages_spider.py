@@ -8,6 +8,7 @@ from scrapy.http import Response
 from api.models import SpecifiedLinksScrapeTask
 from scrapper.items import ScrappedItem
 from scrapper.spiders.base_spider import BaseSpider
+from scrapper.ruuter_internal import ruuter_internal_headers
 
 
 class SpecifiedPagesSpider(BaseSpider):
@@ -61,6 +62,7 @@ class SpecifiedPagesSpider(BaseSpider):
                 )
                 requests.post(
                     f"{self.settings.get('CKB_RUUTER_INTERNAL')}/source-file/update-scrapped-file-stop-scrapping",
+                    headers=ruuter_internal_headers(),
                     json={"base_id": base_id, "status": "finished"},
                 )
                 continue
@@ -72,6 +74,7 @@ class SpecifiedPagesSpider(BaseSpider):
                 )
                 requests.post(
                     f"{self.settings.get('CKB_RUUTER_INTERNAL')}/source-file/update-scrapped-file-stop-scrapping",
+                    headers=ruuter_internal_headers(),
                     json={"base_id": base_id, "status": "failed"},
                 )
                 self.log_error_to_source_run_page(
@@ -89,6 +92,7 @@ class SpecifiedPagesSpider(BaseSpider):
             )
             requests.post(
                 f"{self.settings.get('CKB_RUUTER_INTERNAL')}/source-file/update-scrapped-file-stop-scrapping",
+                headers=ruuter_internal_headers(),
                 json={"base_id": base_id, "status": "not_found"},
             )
             self.log_error_to_source_run_page(

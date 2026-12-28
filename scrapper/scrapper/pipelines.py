@@ -13,6 +13,7 @@ from api.utils import get_path_for_task
 from scrapper.utils import catch_error_process_item, catch_error_spider
 from scrapper.spiders.base_spider import BaseSpider
 from scrapper.items import ScrappedItem
+from scrapper.ruuter_internal import ruuter_internal_headers
 from api.models import BaseObject
 
 
@@ -63,6 +64,7 @@ class MetadataPipeline:
 
         r = requests.post(
             f"{spider.settings.get('CKB_RUUTER_INTERNAL')}/pipeline/upload-file-sync",
+            headers=ruuter_internal_headers(),
             json={
                 "source_file_path": full_path,
             },
@@ -90,6 +92,7 @@ class FilePipeline:
 
         r = requests.post(
             f"{spider.settings.get('CKB_RUUTER_INTERNAL')}/pipeline/upload-file-sync",
+            headers=ruuter_internal_headers(),
             json={
                 "source_file_path": full_path,
             },
@@ -128,6 +131,7 @@ class TriggerCleaningPipeline:
 
         requests.post(
             f"{spider.settings.get('CKB_RUUTER_INTERNAL')}/pipeline/clean-scraped-file",
+            headers=ruuter_internal_headers(),
             json={
                 "logs_path": path,
                 "file_path": item.file_path,
@@ -163,6 +167,7 @@ class CreateSourceFile:
 
         res = requests.post(
             f"{spider.settings.get('CKB_RUUTER_INTERNAL')}/source-file/add-scrapped-file",
+            headers=ruuter_internal_headers(),
             json={
                 "agency_id": task.agency_id,
                 "source_id": task.source_id,
@@ -193,6 +198,7 @@ class UpdateSourceFile:
 
         requests.post(
             f"{spider.settings.get('CKB_RUUTER_INTERNAL')}/source-file/update-scrapped-file",
+            headers=ruuter_internal_headers(),
             json={
                 "base_id": item.source_file_id,
                 "url": item.metadata.source_url,
@@ -219,6 +225,7 @@ class ScrappingFinishedPipeline:
         # Check if the source was manually stopped
         source_resp = requests.get(
             f"{spider.settings.get('CKB_RUUTER_INTERNAL')}/source/get",
+            headers=ruuter_internal_headers(),
             params={"baseId": task.source_id},
         ).json()
 
@@ -229,6 +236,7 @@ class ScrappingFinishedPipeline:
         if is_stopping:
             requests.post(
                 f"{spider.settings.get('CKB_RUUTER_INTERNAL')}/agency/update-zip-dirty",
+                headers=ruuter_internal_headers(),
                 json={
                     "sourceId": task.source_id,
                     "agencyId": task.agency_id,
@@ -240,6 +248,7 @@ class ScrappingFinishedPipeline:
         if hasattr(task, "is_initial_scrape") and task.is_initial_scrape:
             requests.post(
                 f"{spider.settings.get('CKB_RUUTER_INTERNAL')}/source/update-status",
+                headers=ruuter_internal_headers(),
                 json={
                     "source_id": task.source_id,
                     "status": "in_review",
@@ -249,6 +258,7 @@ class ScrappingFinishedPipeline:
 
         requests.post(
             f"{spider.settings.get('CKB_RUUTER_INTERNAL')}/agency/update-zip-dirty",
+            headers=ruuter_internal_headers(),
             json={
                 "sourceId": task.source_id,
                 "agencyId": task.agency_id,
@@ -271,6 +281,7 @@ class SetSourceStatusRunningPipeline:
 
         requests.post(
             f"{spider.settings.get('CKB_RUUTER_INTERNAL')}/source/update-status",
+            headers=ruuter_internal_headers(),
             json={
                 "source_id": task.source_id,
                 "status": "running",
@@ -288,12 +299,14 @@ class CreateSourceRunReportPipeline:
 
         agency_name = requests.get(
             f"{spider.settings.get('CKB_RUUTER_INTERNAL')}/agency/get",
+            headers=ruuter_internal_headers(),
             params={"baseId": task.agency_id},
         ).json()["response"][0]["name"]
         spider.logger.info(f"agency_name: {agency_name}")
 
         source_data = requests.get(
             f"{spider.settings.get('CKB_RUUTER_INTERNAL')}/source/get",
+            headers=ruuter_internal_headers(),
             params={"baseId": task.source_id},
         ).json()["response"][0]
         url = source_data["url"]
@@ -307,6 +320,7 @@ class CreateSourceRunReportPipeline:
 
         report_id = requests.post(
             f"{spider.settings.get('CKB_RUUTER_INTERNAL')}/reports/add",
+            headers=ruuter_internal_headers(),
             json={
                 "agencyBaseId": task.agency_id,
                 "sourceBaseId": task.source_id,
@@ -369,6 +383,7 @@ class UploadLogsPipeline:
         path = get_logs_path_for_scraper(spider)
         r = requests.post(
             f"{spider.settings.get('CKB_RUUTER_INTERNAL')}/pipeline/upload-file-sync",
+            headers=ruuter_internal_headers(),
             json={
                 "source_file_path": path,
             },
@@ -386,6 +401,7 @@ class UploadLogsPipeline:
             # Only send scrapingLogUrl in report update
             requests.post(
                 f"{spider.settings.get('CKB_RUUTER_INTERNAL')}/reports/update",
+                headers=ruuter_internal_headers(),
                 json={
                     "baseId": spider.report_id,
                     "scrapingFinishedAt": datetime.datetime.now(
@@ -400,6 +416,7 @@ class UploadLogsPipeline:
         path = get_logs_path_for_cleaning(spider)
         r = requests.post(
             f"{spider.settings.get('CKB_RUUTER_INTERNAL')}/pipeline/upload-file-sync",
+            headers=ruuter_internal_headers(),
             json={
                 "source_file_path": path,
             },
@@ -409,6 +426,7 @@ class UploadLogsPipeline:
 
         requests.post(
             f"{spider.settings.get('CKB_RUUTER_INTERNAL')}/reports/update",
+            headers=ruuter_internal_headers(),
             json={
                 "baseId": spider.report_id,
                 "scrapingFinishedAt": datetime.datetime.now(datetime.UTC).isoformat(),

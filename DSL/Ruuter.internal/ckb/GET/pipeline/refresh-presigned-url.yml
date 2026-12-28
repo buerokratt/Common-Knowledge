@@ -7,6 +7,10 @@ declaration:
   returns: json
   namespace: ckb
   allowlist:
+    headers:
+      - field: x-ruuter-service-key
+        type: string
+        description: "Service key of the calling service"
     body: []
 
 getAgencyNeedingReport:
@@ -28,6 +32,7 @@ reportToCentops:
     url: "[#CKB_RUUTER_INTERNAL]/agency/report-to-centops"
     headers:
       type: json
+      x-ruuter-service-key: "[#CKB_RUUTER_INTERNAL_SERVICE_KEY]"
     body:
       agencyId: ${agency.response.body[0].baseId}
   timeout: 25000

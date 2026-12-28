@@ -5,9 +5,10 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from logging.handlers import RotatingFileHandler
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
 from app.api import api_router
+from app.core.service_keys import require_service_key
 from app.core.config import settings
 from app.services import upload_service
 
@@ -70,7 +71,11 @@ app = FastAPI(
     openapi_url="/openapi.json" if _docs_enabled else None,
 )
 
-app.include_router(api_router, prefix="/api/v1")
+# Every /api/v1 endpoint checks the caller's key first
+# (app/core/service_keys.py). /docs stays open for the liveness probe.
+app.include_router(
+    api_router, prefix="/api/v1", dependencies=[Depends(require_service_key)]
+)
 
 
 @app.get("/health")
