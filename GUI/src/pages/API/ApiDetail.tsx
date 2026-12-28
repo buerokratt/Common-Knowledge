@@ -1,4 +1,5 @@
 import { FC, useState, useMemo } from 'react';
+import HttpLink from 'components/HttpLink';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useParams, Link } from 'react-router-dom';
@@ -306,16 +307,9 @@ const ApiDetail: FC = () => {
       header: t('knowledgeBase.id'),
       enableColumnFilter: false,
       cell: ({ row }) => (
-        <Tooltip content={row.original.url}>
-          <a
-            href={row.original.url}
-            target="_blank"
-            style={{ textDecoration: 'underline', color: '#005AA3' }}
-            className="agencies__agency-cell"
-          >
-            {row.original.externalId}
-          </a>
-        </Tooltip>
+        <HttpLink url={row.original.url} className="agencies__agency-cell">
+          {row.original.externalId}
+        </HttpLink>
       ),
     },
     {

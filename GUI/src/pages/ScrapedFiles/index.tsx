@@ -1,4 +1,5 @@
 import { FC, useState, useMemo, useRef, useEffect } from 'react';
+import HttpLink from 'components/HttpLink';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useParams, Link, useSearchParams } from 'react-router-dom';
@@ -639,25 +640,18 @@ const ScrapedFiles: FC = () => {
       header: t('knowledgeBase.url'),
       enableColumnFilter: false,
       cell: ({ row }: CellContext<ScrapedFile, any>) => (
-        <a
-          href={row.original.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          style={{ textDecoration: 'underline', color: '#005AA3' }}
-        >
-          <Tooltip content={row.original.url}>
-            <div
-              style={{
-                maxWidth: 500,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-              }}
-              className="agencies__agency-cell"
-            >
-              {row.original.url}
-            </div>
-          </Tooltip>
-        </a>
+        <HttpLink url={row.original.url}>
+          <div
+            style={{
+              maxWidth: 500,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+            className="agencies__agency-cell"
+          >
+            {row.original.url}
+          </div>
+        </HttpLink>
       ),
     },
     {
