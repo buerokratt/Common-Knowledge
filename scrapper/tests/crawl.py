@@ -33,10 +33,13 @@ HOSTS = {
     "xn--is-bka.test": [SITE_IP],
 }
 
+SERVICE_KEY = "test-key"
+
 scenario = json.loads(sys.argv[1])
 internal_hits: list[str] = []
 site_hits: list[str] = []
 ruuter_calls: list[tuple[str, str]] = []
+calls_without_key: list[str] = []
 lookups: Counter[str] = Counter()
 statuses: list[tuple[str, str]] = []  # of files, by ID
 
@@ -98,7 +101,12 @@ class Internal(Handler):
 
 
 class Ruuter(Handler):
+    def check_key(self) -> None:
+        if self.headers["x-ruuter-service-key"] != SERVICE_KEY:
+            calls_without_key.append(self.path)
+
     def do_GET(self) -> None:  # noqa: N802
+        self.check_key()
         if "get-one-source-file-to-scrape" in self.path:
             claimed = urls_to_claim.pop(0) if urls_to_claim else None
             self.reply(json.dumps({"response": [claimed] if claimed else []}))
@@ -107,6 +115,7 @@ class Ruuter(Handler):
         self.reply(json.dumps({"response": [{"isStopping": stopping}]}))
 
     def do_POST(self) -> None:  # noqa: N802
+        self.check_key()
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         detail = data.get("status") or data.get("error_message") or ""
         call = self.path.rsplit("/", 1)[-1]
@@ -203,7 +212,8 @@ def expand(url: str) -> str:
     )
 
 
-# Read by scrapper.settings on import.
+# Read by scrapper.settings and scrapper.ruuter_internal on import.
+os.environ["SCRAPPER_SERVICE_KEY"] = SERVICE_KEY
 os.environ["S3_ENDPOINT_URL"] = expand(scenario.get("s3", ""))
 os.environ["CKB_RUUTER_INTERNAL"] = f"http://127.0.0.1:{RUUTER_PORT}"
 
@@ -323,6 +333,7 @@ def main() -> None:
         json.dumps(
             {
                 "internal": internal_hits,
+                "calls_without_key": calls_without_key,
                 "site": site_hits,
                 "items": items,
                 "statuses": statuses,
