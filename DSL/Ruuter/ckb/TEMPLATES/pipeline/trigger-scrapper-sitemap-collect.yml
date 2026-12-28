@@ -10,6 +10,8 @@ triggerScrapper:
   call: http.post
   args:
     url: "[#CKB_SCRAPPER_SERVICE]/sitemap-collect-scrapper-task"
+    headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_SERVICE_KEY]"
     contentType: json
     body:
       agency_id: ${agency_id}

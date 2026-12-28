@@ -21,6 +21,12 @@ class CkbRuuterError(RuntimeError):
     pass
 
 
+def _headers() -> dict[str, str]:
+    """This service's key for Ruuter-internal, or nothing if none is set."""
+    key = settings.data_export_service_key.get_secret_value()
+    return {"x-ruuter-service-key": key} if key else {}
+
+
 def _rows(response: requests.Response, describe: str) -> list[dict[str, Any]]:
     if response.status_code != 200:
         raise CkbRuuterError(f"{describe}: HTTP {response.status_code}")
@@ -42,6 +48,7 @@ def get_old_versions(
             "afterId": after_id,
             "pageSize": page_size,
         },
+        headers=_headers(),
         timeout=settings.ckb_request_timeout,
     )
     return _rows(response, f"list old {table} versions")
@@ -51,6 +58,7 @@ def delete_old_versions(table: str, export_boundary: datetime) -> None:
     response = requests.post(
         f"{settings.ckb_ruuter_internal}/export/delete-old-versions",
         json={"table": table, "exportBoundary": export_boundary.isoformat()},
+        headers=_headers(),
         timeout=settings.ckb_request_timeout,
     )
     _rows(response, f"delete old {table} versions")

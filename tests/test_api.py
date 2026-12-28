@@ -16,7 +16,7 @@ from pathlib import Path
 
 import requests
 
-from conftest import TEST_SCRAPPED_DIR
+from conftest import CLEANING_KEY_HEADERS, TEST_SCRAPPED_DIR
 
 
 def _to_container(host_path: Path) -> str:
@@ -48,15 +48,38 @@ class TestServiceAvailability:
 # ---------------------------------------------------------------------------
 
 
+class TestServiceKey:
+    """Every endpoint except the docs needs the caller's key."""
+
+    def test_no_key_returns_401(self, cleaning_url: str) -> None:
+        r = requests.post(f"{cleaning_url}/clean_file", json={}, timeout=10)
+        assert r.status_code == 401
+
+    def test_wrong_key_returns_401(self, cleaning_url: str) -> None:
+        r = requests.post(
+            f"{cleaning_url}/clean_source_async",
+            json={},
+            headers={"x-ruuter-service-key": "wrong"},
+            timeout=10,
+        )
+        assert r.status_code == 401
+
+
 class TestCleanFileValidation:
     def test_empty_body_returns_422(self, cleaning_url: str) -> None:
-        r = requests.post(f"{cleaning_url}/clean_file", json={}, timeout=10)
+        r = requests.post(
+            f"{cleaning_url}/clean_file",
+            json={},
+            headers=CLEANING_KEY_HEADERS,
+            timeout=10,
+        )
         assert r.status_code == 422
 
     def test_partial_body_returns_422(self, cleaning_url: str) -> None:
         r = requests.post(
             f"{cleaning_url}/clean_file",
             json={"url": "https://example.com", "source_file_id": "abc"},
+            headers=CLEANING_KEY_HEADERS,
             timeout=10,
         )
         assert r.status_code == 422
@@ -76,6 +99,7 @@ class TestCleanFileValidation:
                 "url": "https://example.com",
                 "logs_path": "/tmp/x.log",
             },
+            headers=CLEANING_KEY_HEADERS,
             timeout=10,
         )
         assert r.status_code == 422
@@ -95,6 +119,7 @@ class TestCleanFileValidation:
                 "url": "https://example.com",
                 "logs_path": "/scrapped-data/does/not/x.log",
             },
+            headers=CLEANING_KEY_HEADERS,
             timeout=10,
         )
         assert r.status_code == 422
@@ -113,7 +138,12 @@ class TestCleanFileValidation:
 
 class TestCleanSourceAsync:
     def test_empty_body_returns_422(self, cleaning_url: str) -> None:
-        r = requests.post(f"{cleaning_url}/clean_source_async", json={}, timeout=10)
+        r = requests.post(
+            f"{cleaning_url}/clean_source_async",
+            json={},
+            headers=CLEANING_KEY_HEADERS,
+            timeout=10,
+        )
         assert r.status_code == 422
 
     def test_valid_empty_file_list_returns_immediately(
@@ -139,7 +169,10 @@ class TestCleanSourceAsync:
 
         start = time.monotonic()
         r = requests.post(
-            f"{cleaning_url}/clean_source_async", json=payload, timeout=10
+            f"{cleaning_url}/clean_source_async",
+            json=payload,
+            headers=CLEANING_KEY_HEADERS,
+            timeout=10,
         )
         elapsed = time.monotonic() - start
 
@@ -162,7 +195,10 @@ class TestCleanSourceAsync:
             "files": [],
         }
         r = requests.post(
-            f"{cleaning_url}/clean_source_async", json=payload, timeout=10
+            f"{cleaning_url}/clean_source_async",
+            json=payload,
+            headers=CLEANING_KEY_HEADERS,
+            timeout=10,
         )
         assert r.status_code == 200
         assert r.json()["source_run_report_base_id"] == "my-report-id"
