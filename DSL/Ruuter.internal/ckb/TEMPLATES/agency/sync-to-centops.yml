@@ -13,7 +13,7 @@ declaration:
         description: "Fresh presigned link to the agency zip"
       - field: data_hash
         type: string
-        description: "Checksum of the zip (SHA-1 data_hash)"
+        description: "Checksum of the zip (SHA-256 data_hash, lowercase hex)"
 
 extractRequestData:
   assign:

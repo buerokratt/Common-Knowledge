@@ -70,7 +70,7 @@ List all agencies.
     "created_at": "2025-01-01T00:00:00Z",
     "updated_at": "2025-01-01T00:00:00Z",
     "type": "client",
-    "data_hash": "sha1_hash"
+    "data_hash": "sha256_hex"
   }
 ]
 ```
@@ -341,6 +341,8 @@ Add uploaded files to a source.
 
 **Note:** The `uploaded_by` field is automatically populated from the JWT cookie (user's `idCode`).
 
+**Storage key:** `original_data_url` is built by the server as `uploads/scrapped-data/<agencyId>/<sourceId>/<base_id>/<file_name>`, the key the upload URL was issued for; a client value is ignored. `agencyId`, `sourceId`, `base_id` and `file_name` must each be one plain path segment (no `/`, `\`, control character, not `.` or `..`), otherwise 400.
+
 #### POST /ckb/source-file/refresh
 Refresh (re-scrape) one source file by `baseId`.
 
@@ -397,26 +399,49 @@ Bulk delete source files.
 - Triggers async S3 deletion task
 
 #### POST /ckb/source-file/get-upload-urls
-Get presigned upload URLs.
+Get presigned upload URLs for storage keys.
 
 **Request Body:**
 ```json
 {
-  "source_base_id": "uuid",
-  "file_names": ["file1.pdf", "file2.docx"]
+  "files": [
+    {
+      "path": "uploads/scrapped-data/<agencyId>/<sourceId>/<base_id>/file1.pdf",
+      "content_type": "application/pdf",
+      "content_length": 13264
+    }
+  ],
+  "expires_in": 3600
 }
 ```
+
+- `path` (string, required): Storage key. Must start with `uploads/scrapped-data/` or `excluded/uploads/scrapped-data/` and have no empty, `.` or `..` segment and no backslash.
+- `content_length` (integer, required): Exact file size in bytes. It is signed into the URL, so the store accepts only an upload of that size. No URL is issued for a size above file-processing's `MAX_UPLOAD_BYTES` (30 MiB by default).
+- `content_type` (string, optional): `application/octet-stream` by default. The upload must send the same `Content-Type`.
+- `expires_in` (integer, optional): URL lifetime in seconds, 3600 by default.
 
 **Response:**
 ```json
 {
-  "upload_urls": [
-    {
-      "file_name": "file1.pdf", 
-      "upload_url": "https://s3.amazonaws.com/presigned-url",
-      "expires_at": "2025-01-01T01:00:00Z"
-    }
-  ]
+  "response": {
+    "upload_urls": [
+      {
+        "path": "uploads/scrapped-data/<agencyId>/<sourceId>/<base_id>/file1.pdf",
+        "upload_url": "https://s3.amazonaws.com/presigned-url",
+        "expires_at": "2025-01-01T01:00:00Z"
+      }
+    ]
+  }
+}
+```
+
+**Error (400):** `files` is missing or empty, or an entry has an invalid `path` or `content_length`.
+```json
+{
+  "response": {
+    "code": "INVALID_FILE_PATH",
+    "error": "Each file needs an allowed storage key as path and its size in bytes as content_length"
+  }
 }
 ```
 
@@ -729,24 +754,38 @@ curl "http://localhost:3000/search/$SOURCE_ID?q=healthcare&page=1&size=10"
 ### File Upload Example
 
 ```bash
-# 1. Get upload URLs
-UPLOAD_RESPONSE=$(curl -X POST http://localhost:8080/ckb/source-file/get-upload-urls \
-  -H "Authorization: Bearer $TOKEN" \
+# AGENCY_ID and SOURCE_ID are the base IDs of an existing agency and source.
+# The API reads the session from the customJwtCookie cookie.
+API=http://localhost:8086/ckb
+TOKEN=$(curl -s -X POST "$API/auth/login" \
   -H "Content-Type: application/json" \
-  -d "{\"source_base_id\": \"$SOURCE_ID\", \"file_names\": [\"document.pdf\"]}")
+  -d '{"login": "EE30303039914", "password": "OK"}' \
+  | jq -r '.response')
 
-UPLOAD_URL=$(echo $UPLOAD_RESPONSE | jq -r '.upload_urls[0].upload_url')
+# 1. Get an upload URL. The key is built from the IDs and the file name;
+#    content_length is the exact file size in bytes.
+FILE_NAME=document.pdf
+FILE_ID=$(uuidgen | tr 'A-Z' 'a-z')
+FILE_SIZE=$(wc -c < "$FILE_NAME" | tr -d ' ')
+FILE_KEY="uploads/scrapped-data/$AGENCY_ID/$SOURCE_ID/$FILE_ID/$FILE_NAME"
 
-# 2. Upload file to S3
+UPLOAD_RESPONSE=$(curl -s -X POST "$API/source-file/get-upload-urls" \
+  -b "customJwtCookie=$TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "{\"files\": [{\"path\": \"$FILE_KEY\", \"content_type\": \"application/pdf\", \"content_length\": $FILE_SIZE}]}")
+
+UPLOAD_URL=$(echo "$UPLOAD_RESPONSE" | jq -r '.response.upload_urls[0].upload_url')
+
+# 2. Upload the file to S3, with the same content type and size
 curl -X PUT "$UPLOAD_URL" \
   -H "Content-Type: application/pdf" \
-  --data-binary @document.pdf
+  --data-binary "@$FILE_NAME"
 
-# 3. Add file to source
-curl -X POST http://localhost:8080/ckb/source-file/add-uploaded-files \
-  -H "Authorization: Bearer $TOKEN" \
+# 3. Add the file to the source, with the same IDs and file name as in the key
+curl -X POST "$API/source-file/add-uploaded-files" \
+  -b "customJwtCookie=$TOKEN" \
   -H "Content-Type: application/json" \
-  -d "{\"source_base_id\": \"$SOURCE_ID\", \"files\": [{\"file_name\": \"document.pdf\", \"original_data_url\": \"uploads/path/document.pdf\"}]}"
+  -d "{\"agencyId\": \"$AGENCY_ID\", \"sourceId\": \"$SOURCE_ID\", \"files\": [{\"base_id\": \"$FILE_ID\", \"file_name\": \"$FILE_NAME\", \"subsector\": \"Legal\", \"file_size\": $FILE_SIZE}]}"
 ```
 
 ## Rate Limiting

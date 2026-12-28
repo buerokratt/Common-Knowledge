@@ -20,7 +20,32 @@ validatePath:
   switch:
     - condition: ${file_path == null || file_path == ''}
       next: returnError
+  next: normalizeStorageKey
+
+# The path comes from the client. Accept only keys of source files
+# (scraped, uploaded and excluded files, and run-report logs), with or without
+# an s3://bucket/ prefix, and no empty, '.' or '..' segment or backslash.
+# file-processing checks the key again.
+# Ruuter rewrites `var.member` to `JSON.parse(var).member` and rebinds `var` to its
+# JSON text, so a bare `var` in the same expression would carry quotes: every use
+# of a flow variable below is therefore dotted (`.toString()`).
+normalizeStorageKey:
+  assign:
+    storage_key: "${file_path.startsWith('s3://') ? file_path.substring(file_path.indexOf('/', 5) + 1) : file_path.toString()}"
+  next: validateStorageKey
+
+validateStorageKey:
+  switch:
+    - condition: ${!(storage_key.startsWith('uploads/scrapped-data/') || storage_key.startsWith('excluded/uploads/scrapped-data/')) || storage_key.includes('\\') || storage_key.split('/').some(s => s == '' || s == '.' || s == '..')}
+      next: returnInvalidPath
   next: requestDownloadUrl
+
+returnInvalidPath:
+  assign:
+    errorResponse:
+      code: "INVALID_FILE_PATH"
+      error: "Path is not an allowed storage key"
+  next: returnErrorResponse
 
 returnError:
   assign:

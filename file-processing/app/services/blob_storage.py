@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from datetime import datetime
-from typing import List, Optional, Tuple, Callable
+from typing import IO, List, Optional, Tuple, Callable
 
 
 class BlobStorageError(Exception):
@@ -66,6 +66,20 @@ class BlobStorageProvider(ABC):
         pass
 
     @abstractmethod
+    def list_folder_objects(self, s3_prefix: str) -> List[Tuple[str, int, datetime]]:
+        """List every object under a folder prefix, folder markers included.
+
+        Returns:
+            List of (key, size, last_modified) tuples
+        """
+        pass
+
+    @abstractmethod
+    def download_fileobj(self, blob_path: str, fileobj: IO[bytes]) -> None:
+        """Stream one object from blob storage into an open binary file object."""
+        pass
+
+    @abstractmethod
     def list_folder_files(self, s3_prefix: str) -> List[Tuple[str, int]]:
         """List all files in a blob storage folder/prefix.
 
@@ -91,6 +105,7 @@ class BlobStorageProvider(ABC):
         paths: List[str],
         content_type: Optional[str] = None,
         expires_in: Optional[int] = None,
+        content_length: Optional[int] = None,
     ) -> List[tuple[str, str, datetime]]:
         """Generate presigned upload URLs for multiple blob paths.
 
@@ -98,6 +113,7 @@ class BlobStorageProvider(ABC):
             paths: List of blob paths to generate upload URLs for
             content_type: Optional content type for the upload
             expires_in: Optional expiration time in seconds
+            content_length: Optional exact size in bytes, signed into the URL
 
         Returns:
             List of tuples containing (path, upload_url, expires_at)

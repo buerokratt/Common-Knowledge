@@ -566,8 +566,12 @@ says so. This needs blocker 1 merged.
    ```bash
    docker compose up -d --build content-external
    docker compose up -d vault-init vault-agent-content
+   docker compose up -d --no-deps ruuter ruuter-internal data-mapper cron-manager   # apply changed volumes
    docker compose restart ruuter-internal resql-ckb resql-users cron-manager   # pick up the new DSL
    ```
+
+   `restart` keeps a container's existing mounts. Only `up -d` recreates it
+   when its `volumes:` in `docker-compose.yml` have changed.
 
 6. **Schedule the AppRole renewal** from [Step 2.3](#23-agent-authentication)
    (a daily `vault-init` re-run).
