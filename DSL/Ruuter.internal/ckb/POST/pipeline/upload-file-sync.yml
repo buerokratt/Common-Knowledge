@@ -7,6 +7,10 @@ declaration:
   returns: json
   namespace: pipeline
   allowlist:
+    headers:
+      - field: x-ruuter-service-key
+        type: string
+        description: "Service key of the calling service"
     body:
       - field: source_file_path
         type: string
@@ -17,6 +21,8 @@ uploadFile:
   call: http.post
   args:
     url: "[#CKB_FILE_MANAGER]/upload-sync"
+    headers:
+      x-ruuter-service-key: "[#CKB_RUUTER_INTERNAL_SERVICE_KEY]"
     body:
       source_file_path: ${incoming.body.source_file_path}
   result: res

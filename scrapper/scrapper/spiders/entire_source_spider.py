@@ -6,6 +6,7 @@ from scrapy import Request
 from scrapy.exceptions import CloseSpider
 
 from api.models import EntireSourceScrapperTask, LinkToScrape
+from scrapper.ruuter_internal import ruuter_internal_headers
 from scrapper.spiders.specified_pages_spider import (
     MAX_FAILURES_IN_A_ROW,
     SourceFile,
@@ -51,6 +52,7 @@ class EntireSourceSpider(SpecifiedPagesSpider):
         while True:
             result = requests.get(
                 f"{self.settings.get('CKB_RUUTER_INTERNAL')}/source-file/get-one-source-file-to-scrape",
+                headers=ruuter_internal_headers(),
                 params={
                     "source_id": self.task.source_id,
                     "reference_time": scrapped_before,

@@ -37,7 +37,7 @@ DSL/Ruuter/ckb/
 ## Key Endpoints
 
 ### Authentication
-- `POST /auth/login` - User authentication
+- `GET /auth/tara/login` - Log in with the TIM JWT from GovSSO/TARA; sets `customJwtCookie`
 - `GET /accounts/logout` - User logout
 - `GET /auth/jwt/userinfo` - JWT token validation
 

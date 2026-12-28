@@ -1,0 +1,42 @@
+# Runs before every GET endpoint in Ruuter-internal, except under GET/client/,
+# which has its own guard. A request passes only if its x-ruuter-service-key
+# header holds the key of a service that calls GET endpoints.
+#
+# Keys come from constants.ini. A key that is not defined there stays as its
+# literal placeholder text, which starts with "[#". The first branch rejects
+# such a header, so an undefined key never lets a request through. The check
+# is written as "[" + "#" because Ruuter fills in constants with a regex that
+# starts at every "[#" in a step and fails to load the file on this one.
+#
+# A subfolder with its own .guard replaces this one for that subfolder. Do not
+# add one without the same checks.
+
+check_service_key:
+  switch:
+    - condition: ${incoming.headers == null || !incoming.headers["x-ruuter-service-key"] || incoming.headers["x-ruuter-service-key"].startsWith("[" + "#")}
+      next: guard_fail
+    - condition: ${incoming.headers["x-ruuter-service-key"] == "[#CRONMANAGER_SERVICE_KEY]"}
+      next: guard_success
+    - condition: ${incoming.headers["x-ruuter-service-key"] == "[#CKB_RUUTER_SERVICE_KEY]"}
+      next: guard_success
+    - condition: ${incoming.headers["x-ruuter-service-key"] == "[#CKB_RUUTER_INTERNAL_SERVICE_KEY]"}
+      next: guard_success
+    - condition: ${incoming.headers["x-ruuter-service-key"] == "[#SCRAPPER_SERVICE_KEY]"}
+      next: guard_success
+    - condition: ${incoming.headers["x-ruuter-service-key"] == "[#CLEANING_SERVICE_KEY]"}
+      next: guard_success
+    - condition: ${incoming.headers["x-ruuter-service-key"] == "[#CONTENT_EXTERNAL_SERVICE_KEY]"}
+      next: guard_success
+    - condition: ${incoming.headers["x-ruuter-service-key"] == "[#DATA_EXPORT_SERVICE_KEY]"}
+      next: guard_success
+  next: guard_fail
+
+guard_success:
+  return: "success"
+  status: 200
+  next: end
+
+guard_fail:
+  return: "unauthorized"
+  status: 401
+  next: end

@@ -114,6 +114,7 @@ def count_agencies(
             timeout=timeout,
             policy=policy,
             describe="agency count",
+            service_key=settings.content_external_service_key,
         )
     except CkbReadError as exc:
         raise AgencyCountUnavailableError(str(exc)) from exc

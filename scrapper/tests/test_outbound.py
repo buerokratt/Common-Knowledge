@@ -36,7 +36,10 @@ def crawl(spider: str, *urls: str, **options: object) -> dict:
         timeout=90,
     )
     assert result.returncode == 0, result.stderr[-3000:]
-    return json.loads(result.stdout.splitlines()[-1])
+    output = json.loads(result.stdout.splitlines()[-1])
+    # Ruuter-internal refuses calls without the service key.
+    assert output["calls_without_key"] == []
+    return output
 
 
 def bodies(result: dict) -> str:

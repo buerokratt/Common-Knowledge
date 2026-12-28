@@ -4,7 +4,7 @@ script_name=`basename $0`
 echo $(date -u +"%Y-%m-%d %H:%M:%S.%3NZ") - $script_name started
 . constants.ini
 
-response=$(curl -s -X GET "$CKB_RUUTER_INTERNAL/pipeline/trigger-pipeline-for-sceduled-sources")
+response=$(curl -s -X GET -H "x-ruuter-service-key: $CRONMANAGER_SERVICE_KEY" "$CKB_RUUTER_INTERNAL/pipeline/trigger-pipeline-for-sceduled-sources")
 echo $(date -u +"%Y-%m-%d %H:%M:%S.%3NZ") - $response
 
 echo $(date -u +"%Y-%m-%d %H:%M:%S.%3NZ") - $script_name finished
