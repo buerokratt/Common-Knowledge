@@ -672,6 +672,7 @@
     "fileInformation": "File(s) data",
     "results": "Results",
     "uploading": "Uploading",
+    "uploadingProgress": "Uploading {{current}} of {{total}}...",
     "chooseFile": "Choose file",
     "dropFilesOrClick": "Drop files here, or click to browse",
     "saveSuccess": "Failid on edukalt salvestatud",
@@ -690,7 +691,6 @@
     "uploaded": "uploaded.",
     "overwriteFile": "exists already in the system. Overwriting the file deletes the data. Do you want to overwrite the file?",
     "maxSizeAllowed": "Maximum size allowed:",
-    "of": "of",
     "deleteFile": "Delete {{name}}"
   },
   "reports": {

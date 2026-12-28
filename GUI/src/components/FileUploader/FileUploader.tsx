@@ -168,8 +168,10 @@ const FileUploader: FC<FileUploaderProps> = ({
         <div className="file-uploader__overall-progress-content">
           <MdAttachFile className="file-uploader__progress-icon" />
           <div className="file-uploader__progress-text">
-            {t('fileUpload.uploading')} {uploadProgress.currentFile}{' '}
-            {t('fileUpload.of')} {uploadProgress.totalFiles}...
+            {t('fileUpload.uploadingProgress', {
+              current: uploadProgress.currentFile,
+              total: uploadProgress.totalFiles,
+            })}
           </div>
         </div>
       </div>

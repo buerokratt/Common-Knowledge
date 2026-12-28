@@ -673,6 +673,7 @@
     "fileInformation": "Faili andmed",
     "results": "Tulemused",
     "uploading": "Üleslaadimine",
+    "uploadingProgress": "Üleslaadimine: {{current}}/{{total}}",
     "chooseFile": "Vali fail",
     "dropFilesOrClick": "Lohista failid siia või klõpsa sirvimiseks",
     "saveSuccess": "Failid on edukalt salvestatud",
@@ -691,7 +692,6 @@
     "uploaded": "üles laaditud.",
     "overwriteFile": "on juba süsteemis olemas. Faili ülekirjutamine kustutab andmed. Kas soovid faili üle kirjutada?",
     "maxSizeAllowed": "Maksimaalne lubatud suurus:",
-    "of": "kohta",
     "deleteFile": "Kustuta {{name}}"
   },
   "reports": {
