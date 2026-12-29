@@ -654,10 +654,18 @@ scrapperCelery:
   # Endpoints come from constants.ini (scrapper-configmap.yaml). BROKER_URL
   # is built from rabbitmq.auth (see ckb.scrapper.brokerEnv in _helpers.tpl).
   # SCRAPPER_IGNORE_HTTPS_ERRORS "true" accepts invalid HTTPS certificates; see
-  # scrapper/README.md.
+  # scrapper/README.md. The SCRAPPER_MAX_* limits are explained there too.
   env:
     - name: SCRAPPER_IGNORE_HTTPS_ERRORS
       value: "false"
+    - name: SCRAPPER_MAX_PAGES
+      value: "5000"
+    - name: SCRAPPER_MAX_CRAWL_HOURS
+      value: "12"
+    - name: SCRAPPER_MAX_DEPTH
+      value: "50"
+    - name: SCRAPPER_MAX_FILE_MB
+      value: "50"
   volumes:
     enabled: false
   extraVolumes: []

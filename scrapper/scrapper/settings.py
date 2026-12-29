@@ -29,6 +29,19 @@ class _Constants(BaseSettings):
 
 _constants = _Constants()
 
+
+def _limit(name: str, default: float, minimum: float = 0) -> float:
+    """A number from the environment; not set or empty means *default*."""
+    raw = os.environ.get(name, "").strip()
+    try:
+        value = float(raw) if raw else default
+    except ValueError:
+        value = -1
+    if not minimum <= value < float("inf"):
+        raise ValueError(f"{name} must be a number, at least {minimum}: {raw!r}")
+    return value
+
+
 BOT_NAME = "scrapper"
 
 SPIDER_MODULES = ["scrapper.spiders"]
@@ -78,6 +91,14 @@ CKB_EESTI_BASE_URL = _constants.ckb_eesti_base_url
 S3_ENDPOINT_URL = os.environ.get("S3_ENDPOINT_URL", "")
 DOWNLOAD_DELAY = 0.2
 
+# Limits for searching a site for pages (SitemapCollectSpider), so that a site
+# with endless links does not keep a worker busy. 0 turns a limit off.
+SCRAPPER_MAX_PAGES = int(_limit("SCRAPPER_MAX_PAGES", 5000))
+SCRAPPER_MAX_CRAWL_HOURS = _limit("SCRAPPER_MAX_CRAWL_HOURS", 12)
+SCRAPPER_MAX_DEPTH = int(_limit("SCRAPPER_MAX_DEPTH", 50))
+# Largest page or file, for every spider. Uploads are at most 30 MB.
+DOWNLOAD_MAXSIZE = int(_limit("SCRAPPER_MAX_FILE_MB", 50, minimum=1) * 1024 * 1024)
+
 # Off by default: a site with an invalid certificate is not fetched. Turning it
 # on accepts any certificate, in the browser and in plain downloads
 # (but not for the eesti.ee API, which is a fixed address).
@@ -106,4 +127,6 @@ PLAYWRIGHT_DEFAULT_NAVIGATION_TIMEOUT = 30_000
 TWISTED_REACTOR = "twisted.internet.asyncioreactor.AsyncioSelectorReactor"
 PLAYWRIGHT_MAX_CONTEXTS = 1
 PLAYWRIGHT_MAX_PAGES_PER_CONTEXT = 1
+# High on purpose. After this, a stored page that still answers with a server
+# error is marked as not found, and a robots.txt that does is taken as "all allowed".
 RETRY_TIMES = 10

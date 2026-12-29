@@ -27,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 SITE_IP = "127.0.0.2"
 HOSTS = {
     "site.test": [SITE_IP],
+    "www.site.test": [SITE_IP],
     "internal.test": ["127.0.0.1"],
     "storage.test": ["127.0.0.1"],
     "closed.test": [SITE_IP],
@@ -41,6 +42,7 @@ site_hits: list[str] = []
 ruuter_calls: list[tuple[str, str]] = []
 calls_without_key: list[str] = []
 lookups: Counter[str] = Counter()
+sent: Counter[str] = Counter()  # bytes
 statuses: list[tuple[str, str]] = []  # of files, by ID
 
 
@@ -128,10 +130,35 @@ class Ruuter(Handler):
 
 
 class Site(Handler):
+    # HTTP/1.1 keeps connections open for more than one page.
+    protocol_version = scenario.get("protocol", "HTTP/1.0")
+
     def do_GET(self) -> None:  # noqa: N802
         site_hits.append(self.path)
         internal = f"internal.test:{INTERNAL_PORT}"
         match self.path.split("?")[0]:
+            case "/" if "two_hosts" in scenario:
+                near = "".join(f'<a href="/leaf/{i}">n</a>' for i in range(4))
+                other = f"http://site.test:{SITE_PORT}/chain/1"
+                self.reply(f'{near}<a href="{other}">c</a>')
+            case "/many":
+                self.reply("".join(f'<a href="/many/{i}">n</a>' for i in range(30)))
+            case "/video":
+                self.reply("<p>all text</p><img src='/stream'><video src='/stream'>")
+            case "/pair":
+                self.reply('<a href="/pair/busy">b</a><a href="/pair/heavy">h</a>')
+            case "/pair/busy" if site_hits.count("/pair/busy") == 1:
+                self.reply("busy", 503)
+            case "/pair/heavy":  # over the limit, then busy for longer than a timeout
+                self.reply(
+                    """<script>(async () => {
+                    for (let i = 0; i < 9; i++)
+                        await fetch("/image/" + i).then(r => r.blob()).catch(() => 0);
+                    for (let i = 0; i < 40; i++) {
+                        await new Promise(r => setTimeout(r, 200));
+                        await fetch("/text");
+                    }})()</script>"""
+                )
             case "/no-content":
                 self.send_response(204)
                 self.end_headers()
@@ -191,6 +218,60 @@ class Site(Handler):
                 self.reply(scenario["robots"], content_type="text/plain")
             case "/robots.txt" | "/missing":
                 self.reply("", 404)
+            case path if path.startswith("/chain/"):  # links without an end
+                number = int(path.rsplit("/", 1)[1])
+                self.reply(f'<a href="/chain/{number + 1}">n</a> page {path}')
+            case "/":
+                self.reply('<a href="/near">n</a><a href="/chain/1">c</a>')
+            case "/near":
+                self.reply('<a href="/near-child">n</a>')
+            case "/hub":
+                links = [*(f"no/{i}" for i in range(5)), "yes"]
+                self.reply("".join(f'<a href="/hub/{link}">x</a>' for link in links))
+            case "/busy":
+                self.reply("busy", 503)
+            case "/grows":
+                self.reply(
+                    """<p>x</p><script>addEventListener("load", () => setTimeout(
+                    () => document.body.append("y".repeat(3000000)), 100))</script>"""
+                )
+            case "/huge.pdf":
+                self.reply(
+                    b"x" * 6_000_000,
+                    content_type="application/pdf",
+                    Content_Disposition="attachment; filename=huge.pdf",
+                )
+            case path if path.startswith("/image/"):
+                self.reply(b"x" * 1_000_000, content_type="image/png")
+            case "/text":
+                self.reply("from script", content_type="text/plain")
+            case "/heavy":  # images, then the text, one after another
+                self.reply(
+                    """<p>shell</p><script>(async () => {
+                    for (let i = 0; i < 9; i++)
+                        await (await fetch("/image/" + i)).blob();
+                    document.body.append(await (await fetch("/text")).text());
+                    })()</script>"""
+                )
+            case "/big.pdf":
+                self.reply(
+                    b"x" * 1_500_000,
+                    content_type="application/pdf",
+                    Content_Disposition="attachment; filename=big.pdf",
+                )
+            case "/endless" | "/stream" as path:
+                self.send_response(200)
+                kind = "text/html" if path == "/endless" else "video/mp4"
+                self.send_header("Content-Type", kind)
+                self.end_headers()
+                try:
+                    while True:
+                        self.wfile.write(b"x" * 65536)
+                        sent[path] += 65536
+                except OSError:
+                    pass
+            case path if path.startswith("/600kb/"):
+                self.reply(f"page {path}" + "x" * 600_000)
             case "/start":
                 self.reply(
                     f'<a href="/start/child">a</a><a href="http://{internal}/link">b</a>'
@@ -227,6 +308,7 @@ def expand(url: str) -> str:
 os.environ["SCRAPPER_SERVICE_KEY"] = SERVICE_KEY
 os.environ["S3_ENDPOINT_URL"] = expand(scenario.get("s3", ""))
 os.environ["SCRAPPER_IGNORE_HTTPS_ERRORS"] = scenario.get("ignore_https_errors", "")
+os.environ.update(scenario.get("env", {}))
 os.environ["CKB_RUUTER_INTERNAL"] = f"http://127.0.0.1:{RUUTER_PORT}"
 
 import netguard  # noqa: E402
@@ -282,6 +364,8 @@ def getaddrinfo(host: str, *args: object, **kwargs: object) -> list:
 socket.getaddrinfo = getaddrinfo  # for the direct download fallback
 socket.gethostbyname = lambda host: resolve(host, 80)[0]
 outbound.RESOLVE_RETRY_SECONDS = 0.1
+if "connection_mb" in scenario:
+    outbound.MIN_CONNECTION_BYTES = scenario["connection_mb"] * 1024 * 1024
 
 if scenario.get("download_too_slow"):
 
@@ -318,6 +402,7 @@ def main() -> None:
             "TELNETCONSOLE_ENABLED": False,
             "DOWNLOAD_DELAY": 0,
             "RETRY_TIMES": scenario.get("retries", 1),
+            **scenario.get("settings", {}),
         },
         priority="cmdline",
     )
@@ -356,6 +441,7 @@ def main() -> None:
                 "internal": internal_hits,
                 "calls_without_key": calls_without_key,
                 "site": site_hits,
+                "sent": sent,
                 "items": items,
                 "statuses": statuses,
                 "unclaimed": len(urls_to_claim),

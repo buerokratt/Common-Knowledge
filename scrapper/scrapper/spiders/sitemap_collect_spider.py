@@ -1,8 +1,10 @@
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Iterable
 from urllib.parse import urljoin, urlparse
 
 import requests
 from scrapy import Request
+from scrapy.exceptions import CloseSpider, IgnoreRequest
 from scrapy.http import Response
 
 from api.models import SitemapCollectScrapperTask
@@ -12,6 +14,11 @@ from scrapper.utils import is_archive_url
 from scrapper.ruuter_internal import ruuter_internal_headers
 
 
+# Links queued in one run, for each page of the page limit. More than one, because
+# robots.txt and failures use up links but not all of them pages.
+QUEUED_LINKS_PER_PAGE = 10
+
+
 class SitemapCollectSpider(BaseSpider):
     name = "sitemap_collect_spider"
     custom_settings = {  # pyright: ignore[reportIncompatibleVariableOverride]
@@ -19,6 +26,13 @@ class SitemapCollectSpider(BaseSpider):
         # failed fetch as "everything is allowed", and its certificate check is
         # stricter than the browser's, so a site that loads could lose its rules.
         "DOWNLOAD_VERIFY_CERTIFICATES": False,
+        # Nearest pages first. Scrapy's default follows the newest link first:
+        # it could spend the whole page limit in one endless calendar, and reach
+        # normal pages by such a long way that the depth limit cuts them off.
+        "DEPTH_PRIORITY": 1,
+        "SCHEDULER_MEMORY_QUEUE": "scrapy.squeues.FifoMemoryQueue",
+        # The default takes turns between hosts, such as www.site.ee and site.ee.
+        "SCHEDULER_PRIORITY_QUEUE": "scrapy.pqueues.ScrapyPriorityQueue",
     }
 
     def __init__(self, name: str | None = None, **kwargs: object) -> None:
@@ -26,6 +40,10 @@ class SitemapCollectSpider(BaseSpider):
         self.visited_urls: set[str] = set()
         self.scraped_urls: set[str] = set()
         self.hashes: set[str] = set()
+        self.started = time.monotonic()
+        self.pages_seen = 0
+        self.links_queued = 0
+        self.reported_limits: set[str] = set()
 
         task = kwargs.get("task")
         if isinstance(task, SitemapCollectScrapperTask):
@@ -81,11 +99,56 @@ class SitemapCollectSpider(BaseSpider):
                 return True
         return False
 
+    def report_limit(self, request: Request, limit: str, message: str) -> None:
+        """Tell the user once that the run did not cover the whole site."""
+        if limit not in self.reported_limits:
+            self.reported_limits.add(limit)
+            self.log_error_to_source_run_page(request, "scrapper", message)
+
+    def check_limits(self, request: Request, requested: bool = True) -> None:
+        """Count one page, loaded or not, and end the run if it is one too many.
+
+        Checked with the page after the last allowed one, so that a site with
+        exactly that many pages is not reported as cut off.
+        """
+        self.pages_seen += requested
+        max_pages = self.settings.getint("SCRAPPER_MAX_PAGES")
+        max_hours = self.settings.getfloat("SCRAPPER_MAX_CRAWL_HOURS")
+        if max_pages and self.pages_seen > max_pages:
+            limit = f"{max_pages} pages"
+        elif max_hours and time.monotonic() - self.started > max_hours * 3600:
+            limit = f"{max_hours:g} hours"
+        else:
+            return
+        self.report_limit(
+            request,
+            "run",
+            f"The limit of {limit} for one run was reached, "
+            "the site may have more pages",
+        )
+        raise CloseSpider("crawl limit reached")
+
+    def after_failure(
+        self, request: Request, error: BaseException | None = None
+    ) -> Iterable[Request]:
+        # Forbidden by robots.txt or by OutboundMiddleware: never requested, so
+        # such links must not use up the page limit.
+        self.check_limits(request, requested=not isinstance(error, IgnoreRequest))
+        return ()
+
     async def parse(
         self, response: Response, **kwargs: object
     ) -> AsyncIterator[ScrappedItem | Request]:
         assert response.request is not None
         request = response.request
+        try:
+            self.check_limits(request)
+        except CloseSpider:
+            if "playwright_page" in response.meta:
+                # An open page would hold up the request already under way.
+                async with self.close_page(response):
+                    pass
+            raise
         async for item in super().parse(response, **kwargs):
             if not isinstance(item, ScrappedItem):
                 yield item
@@ -96,6 +159,11 @@ class SitemapCollectSpider(BaseSpider):
                 or response.status >= 300
                 or response.status < 200
             ):
+                if response.meta.get("depth", 0) == 0:
+                    # The start page: without it the run finds nothing.
+                    self.log_error_to_source_run_page(
+                        request, "http", f"invalid status code: {response.status}"
+                    )
                 continue
 
             if response.url in self.scraped_urls:
@@ -180,6 +248,27 @@ class SitemapCollectSpider(BaseSpider):
                     continue
 
                 if next_url not in self.visited_urls:
+                    max_depth = self.settings.getint("SCRAPPER_MAX_DEPTH")
+                    if max_depth and response.meta.get("depth", 0) >= max_depth:
+                        self.report_limit(
+                            request,
+                            "depth",
+                            f"Links more than {max_depth} steps from the start page "
+                            "are not followed, the site may have more pages",
+                        )
+                        break
+                    max_links = QUEUED_LINKS_PER_PAGE * self.settings.getint(
+                        "SCRAPPER_MAX_PAGES"
+                    )
+                    if max_links and self.links_queued >= max_links:
+                        self.report_limit(
+                            request,
+                            "links",
+                            f"More than {max_links} links were found, the rest is "
+                            "not followed, the site may have more pages",
+                        )
+                        break
+                    self.links_queued += 1
                     self.visited_urls.add(next_url)
                     self.logger.info(f"Schedule scrape for url: {next_url}")
                     yield Request(

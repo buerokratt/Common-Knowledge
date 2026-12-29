@@ -576,6 +576,11 @@ services:
       - S3_ENDPOINT_URL=${S3_ENDPOINT_URL}
       # "true" accepts invalid HTTPS certificates; see scrapper/README.md.
       - SCRAPPER_IGNORE_HTTPS_ERRORS=${SCRAPPER_IGNORE_HTTPS_ERRORS:-false}
+      # Limits for one run and one file; see scrapper/README.md.
+      - SCRAPPER_MAX_PAGES=${SCRAPPER_MAX_PAGES:-5000}
+      - SCRAPPER_MAX_CRAWL_HOURS=${SCRAPPER_MAX_CRAWL_HOURS:-12}
+      - SCRAPPER_MAX_DEPTH=${SCRAPPER_MAX_DEPTH:-50}
+      - SCRAPPER_MAX_FILE_MB=${SCRAPPER_MAX_FILE_MB:-50}
       # For object storage with a private CA. Not named SSL_CERT_FILE outside, as
       # that may be set on the host to a path the container does not have.
       - SSL_CERT_FILE=${SCRAPPER_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}

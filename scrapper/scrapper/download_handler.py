@@ -7,8 +7,16 @@ from scrapy.http import HtmlResponse, Response
 from scrapy_playwright.handler import ScrapyPlaywrightDownloadHandler
 
 from netguard import BlockedDestinationError
-from netguard.http import GuardedSession, ResponseTooSlowError
-from scrapper.outbound import DestinationRefusedError, guarded_launch_options
+from netguard.http import (
+    GuardedSession,
+    ResponseTooLargeError,
+    ResponseTooSlowError,
+)
+from scrapper.outbound import (
+    DestinationRefusedError,
+    guarded_launch_options,
+    was_cut_off,
+)
 
 
 PLAYWRIGHT_TIMEOUT_MAX_RETRIES = 3
@@ -55,7 +63,10 @@ class DownloadHandler(ScrapyPlaywrightDownloadHandler):
 
     def _init_handler(self) -> None:
         super().__init__(self.crawler)
-        self.config.launch_options = guarded_launch_options(self.config.launch_options)
+        self.config.launch_options = guarded_launch_options(
+            self.config.launch_options,
+            self.crawler.settings,
+        )
 
     @classmethod
     def from_crawler(cls, crawler: Crawler) -> "DownloadHandler":
@@ -83,6 +94,11 @@ class DownloadHandler(ScrapyPlaywrightDownloadHandler):
             spider.logger.info(f"Playwright download: {request.url}")
         return await super().download_request(request)  # pyright: ignore[reportCallIssue]
 
+    def _check_cut_off(self, request: Request) -> None:
+        if was_cut_off(request, self.crawler.settings):
+            request.meta["dont_retry"] = True
+            raise ResponseTooLargeError("too much data received")
+
     async def _download_request(
         self, request: Request, spider: Spider | None = None, _attempt: int = 1
     ) -> Response:
@@ -95,13 +111,25 @@ class DownloadHandler(ScrapyPlaywrightDownloadHandler):
         parse() again (where the source's stop flag is checked).
         """
         spider = spider or self._spider()
+        # A retry has a copy of the meta. Until its own page is open, what the
+        # proxy cuts off belongs to another request.
+        request.meta.pop("cut_offs_before", None)
         try:
             spider.logger.info(f"Playwright request started: {request.url}")
             async with asyncio.timeout(30):
                 r = await super()._download_request(request, spider)
+                # scrapy-playwright does not apply DOWNLOAD_MAXSIZE.
+                max_bytes = self.crawler.settings.getint("DOWNLOAD_MAXSIZE")
+                if len(r.body) > max_bytes:
+                    page = request.meta.get("playwright_page")
+                    if page is not None:
+                        await page.context.close()
+                    raise ResponseTooLargeError(f"body larger than {max_bytes} bytes")
                 spider.logger.info(f"Playwright request finished: {request.url}")
                 return r
         except TimeoutError:
+            # The browser goes on waiting for a page that was cut off.
+            self._check_cut_off(request)
             if _attempt >= PLAYWRIGHT_TIMEOUT_MAX_RETRIES:
                 spider.logger.error(
                     f"request timed out due to playwright: {request.url}. "
@@ -119,6 +147,7 @@ class DownloadHandler(ScrapyPlaywrightDownloadHandler):
             await self._launch()
             return await self._download_request(request, spider, _attempt + 1)
         except Exception as e:
+            self._check_cut_off(request)
             # Catch "Download is starting" and similar download errors as safety net
             if "Download is starting" in str(e) or "net::ERR_ABORTED" in str(e):
                 spider.logger.info(

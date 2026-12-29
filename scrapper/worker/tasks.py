@@ -3,6 +3,10 @@ import subprocess
 
 from celery import Celery
 
+# Not used here: an invalid value in the environment must stop the worker from
+# starting. The scrapers run as separate processes, where it would only make
+# every task fail and leave its source in the running status.
+import scrapper.settings  # noqa: F401
 from api.config import settings
 from api.models import (
     SpecifiedLinksScrapeTask,
