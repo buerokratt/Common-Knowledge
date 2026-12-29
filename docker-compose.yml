@@ -591,6 +591,8 @@ services:
 
   cleaning-server:
     container_name: cleaning-server
+    # Vault 1.21.3 writes the token as vault:vault (GID 1000), mode 0640.
+    group_add: ["1000"]
     build:
       context: .
       dockerfile: cleaning/Dockerfile
@@ -621,6 +623,8 @@ services:
   # content-external/exporter/api/config.py.
   content-external:
     container_name: content-external
+    # Vault 1.21.3 writes the token as vault:vault (GID 1000), mode 0640.
+    group_add: ["1000"]
     build:
       context: .
       dockerfile: content-external/Dockerfile

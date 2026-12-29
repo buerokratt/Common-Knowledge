@@ -7,18 +7,22 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
+    UV_PYTHON_INSTALL_DIR=/opt/uv-python \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
     PATH="/opt/venv/bin:$PATH"
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /uvx /usr/local/bin/
 
+RUN groupadd --gid 10001 app && useradd --uid 10001 --gid app --create-home app
+
 WORKDIR /app
-RUN mkdir /exported-data
+RUN install -d -o app -g app /exported-data
 
 COPY pyproject.toml uv.lock /app/
 RUN uv sync --frozen --no-dev --no-install-project --extra data-export
 
 COPY data-export/ /app/
+USER 10001:10001
 
 EXPOSE 8888
 

@@ -774,7 +774,7 @@ def _settings(**overrides: object) -> Settings:
         "manifest_store_prefix": "content-manifests",
         "manifest_store_allow_local": False,
         "content_work_dir": "/var/lib/content-external",
-        "external_s3_endpoint_url": "http://store.invalid:9000",
+        "external_s3_endpoint_url": "https://store.invalid:9000",
         "external_s3_bucket_name": "agency-content",
         "external_s3_access_key_id": SecretStr("external-key"),
         "external_s3_secret_access_key": SecretStr("external-secret"),
@@ -812,7 +812,7 @@ def test_an_object_store_deployment_inherits_the_destination(
 
     (connection,) = captured
     assert connection.bucket == "agency-content"
-    assert connection.endpoint_url == "http://store.invalid:9000"
+    assert connection.endpoint_url == "https://store.invalid:9000"
     assert connection.access_key_id == "external-key"
     assert store.prefix == "content"
     assert store.key_for(AGENCY) == manifest_key("content", AGENCY)
@@ -846,7 +846,7 @@ def test_a_manifest_prefix_alone_does_not_relocate_the_manifest(
 def test_inheritance_keeps_the_ckb_bucket_guard() -> None:
     """Built through build_destination_store, so its rule-1 guard applies."""
     settings = _settings(
-        s3_endpoint_url="http://store.invalid:9000", s3_bucket_name="agency-content"
+        s3_endpoint_url="https://store.invalid:9000", s3_bucket_name="agency-content"
     )
     with pytest.raises(ConfigurationError, match="CKB's own bucket"):
         build_manifest_store_client(settings)

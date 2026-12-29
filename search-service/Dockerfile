@@ -4,10 +4,9 @@ FROM node:18-alpine
 WORKDIR /app
 
 # Copy package files first for better caching
-COPY package*.json ./
+COPY package.json package-lock.json ./
 
-# Install dependencies (use npm install instead of npm ci)
-RUN npm install --only=production && npm cache clean --force
+RUN npm ci --omit=dev
 
 # Create data directory
 RUN mkdir -p /app/data

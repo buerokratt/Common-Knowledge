@@ -49,7 +49,14 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Annotated, Literal
 
 import requests
-from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
+from pydantic import (
+    Field,
+    HttpUrl,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from exporter.core.constants import (
@@ -441,6 +448,7 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
         frozen=True,
+        hide_input_in_errors=True,
     )
 
     # --- the destination ---------------------------------------------------
@@ -656,6 +664,22 @@ class Settings(BaseSettings):
     # constants.ini ships it empty (Helm: contentExternal.azure.searchEndpoint).
     azure_search_vault_secret_path: str = ""
     azure_search_endpoint: str = ""
+
+    @field_validator("external_s3_endpoint_url")
+    @classmethod
+    def _validate_external_s3_endpoint(cls, value: str) -> str:
+        # A destination can be configured later. Keep the exact URL for boto3
+        # and the same-bucket guard, without HttpUrl's slash normalisation.
+        if not value:
+            return value
+        error = "EXTERNAL_S3_ENDPOINT_URL must be a valid https:// URL"
+        if not re.match(r"https://[^/\\?#\s]", value) or value != value.strip():
+            raise ValueError(error)
+        try:
+            HttpUrl(value)
+        except ValidationError:
+            raise ValueError(error) from None
+        return value
 
     @field_validator("content_work_dir")
     @classmethod

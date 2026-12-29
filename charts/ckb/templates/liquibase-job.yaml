@@ -11,6 +11,9 @@ spec:
   backoffLimit: {{ .Values.liquibase.backoffLimit | default 3 }}
   template:
     spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       restartPolicy: OnFailure
       volumes:
         - name: liquibase-repo

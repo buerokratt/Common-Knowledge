@@ -15,6 +15,9 @@ spec:
       labels:
         app: {{ .Values.cronManager.nameOverride | default "cron-manager" }}
     spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       initContainers:
         - name: git-clone
           image: alpine/git:latest

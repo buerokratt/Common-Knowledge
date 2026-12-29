@@ -3,7 +3,7 @@ set -euo pipefail
 
 root=/tmp/ckb-html
 mkdir -p "$root"
-cp -R /usr/share/nginx/html/ckb/. "$root/"
+cp -R /opt/ckb-static/. "$root/"
 
 # Keep the generated directive outside the static document root.
 csp_file=/tmp/ckb-csp.conf

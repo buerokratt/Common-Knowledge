@@ -15,6 +15,9 @@ spec:
       labels:
         app: {{ .Values.tim.nameOverride | default "tim" }}
     spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: {{ .Values.tim.nameOverride | default "tim" }}
           image: "{{ .Values.tim.image.repository }}:{{ .Values.tim.image.tag }}"

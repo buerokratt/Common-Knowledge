@@ -15,6 +15,9 @@ spec:
       labels:
         app: {{ .Values.rabbitmq.nameOverride }}
     spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: {{ .Values.rabbitmq.nameOverride }}
           image: "{{ .Values.rabbitmq.image.repository }}:{{ .Values.rabbitmq.image.tag }}"

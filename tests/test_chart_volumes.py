@@ -9,15 +9,7 @@ import yaml
 CHART = Path(__file__).resolve().parents[1] / "charts" / "ckb"
 HELM = shutil.which("helm")
 
-# The chart ships no default passwords and refuses to render without these.
-# RabbitMQ takes letters and digits only; the keystore needs 6 or more characters.
-REQUIRED_SECRETS = (
-    "database.secret.keys.POSTGRES_PASSWORD",
-    "rabbitmq.auth.password",
-    "tim.config.jwt_keystore_password",
-    "tim.config.oauth2_client_secret",
-    "timPostgresql.secret.keys.POSTGRES_PASSWORD",
-)
+TEST_VALUES = Path(__file__).parent / "containers" / "helm-values.yaml"
 
 pytestmark = pytest.mark.skipif(HELM is None, reason="helm is not installed")
 
@@ -37,7 +29,8 @@ def pods() -> dict[str, dict[str, Any]]:
             # Its templates need charts/ckb/constants.ini, a symlink that a
             # Windows checkout may hold as a text file.
             "--set=contentExternal.enabled=false",
-            *(f"--set-string={key}=placeholder" for key in REQUIRED_SECRETS),
+            "-f",
+            str(TEST_VALUES),
         ],
         capture_output=True,
         text=True,

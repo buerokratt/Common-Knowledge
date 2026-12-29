@@ -22,6 +22,9 @@ spec:
         {{- $centops := .Values.ruuterInternal.centops }}
         checksum/centops: {{ toJson (pick $centops "url" "clientId" "existingSecret") | sha256sum }}
     spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       initContainers:
         - name: git-clone
           image: alpine/git:latest

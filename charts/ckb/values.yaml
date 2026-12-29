@@ -14,6 +14,16 @@ serviceAccount:
   name: ""
   annotations: {}
 
+# Only the CKB application containers use these settings.
+containerSecurityContext:
+  runAsNonRoot: true
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+  seccompProfile:
+    type: RuntimeDefault
+
 # --- Database (PostgreSQL) -----------------------------------------------------
 database:
   enabled: true
@@ -106,6 +116,8 @@ fileProcessing:
       value: ""
     - name: SOURCE_PATH
       value: "/app/data"
+    - name: LOG_FILE_PATH
+      value: "/app/data/logs/app.log"
     # The only other folder local paths may point into
     - name: SCRAPED_DIRECTORY
       value: "/scrapped-data"
@@ -876,7 +888,8 @@ contentExternal:
   # and the approle Secret is mounted 0440, so without a shared group the
   # exporter cannot read the token (every llm-module run then fails with
   # `credential unavailable`) and a non-root agent cannot read its role_id.
-  podSecurityContext: {}
+  podSecurityContext:
+    fsGroup: 10001
   # L11: the built-in Vault Agent sidecar (option 1 above). Off by default;
   # an s3 object_store deployment needs no Vault at all. azure_blob and
   # llm_module do: their credentials are read through this agent's token.

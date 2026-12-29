@@ -12,6 +12,7 @@ NAMED_VOLUMES = CONFIG["volumes"].keys()
 JOBS = PurePosixPath("DSL/CronManager")
 SCRIPTS = PurePosixPath("DSL/CronManagerScripts")
 CONSTANTS = PurePosixPath("constants.ini")
+GOVSSO_TRUSTSTORE = "../GovSSO-Mock/config/tls/client/client.localhost.truststore.p12"
 
 
 def _mounts(service: str) -> list[tuple[PurePosixPath, str, bool]]:
@@ -28,6 +29,14 @@ def _mounts(service: str) -> list[tuple[PurePosixPath, str, bool]]:
             read_only = volume.get("read_only", False)
         # A named or anonymous volume, or a tmpfs: not a host path.
         if source in NAMED_VOLUMES or not source or not target:
+            continue
+        # Local TIM trusts the GovSSO mock in the neighbouring checkout.
+        if (
+            service == "tim"
+            and source == GOVSSO_TRUSTSTORE
+            and target == "/govsso-truststore.p12"
+        ):
+            assert read_only
             continue
         # Any other spelling (a variable, ~, an absolute path) could point at a
         # checked folder without the tests seeing it.

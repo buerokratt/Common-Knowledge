@@ -23,6 +23,8 @@ spec:
         - name: {{ .Values.fileProcessing.nameOverride | default "file-processing" }}
           image: "{{ .Values.fileProcessing.image.repository }}:{{ .Values.fileProcessing.image.tag }}"
           imagePullPolicy: {{ .Values.fileProcessing.image.pullPolicy }}
+          securityContext:
+            {{- include "ckb.containerSecurityContext" (dict "settings" .Values.containerSecurityContext "uid" 10001) | nindent 12 }}
           env:
             {{- range .Values.fileProcessing.env }}
             - name: {{ .name }}
@@ -51,6 +53,10 @@ spec:
           resources:
             {{- toYaml .Values.fileProcessing.resources | nindent 12 }}
           volumeMounts:
+            - name: download-work
+              mountPath: /app/data
+            - name: tmp
+              mountPath: /tmp
             {{- if .Values.fileProcessing.enabled }}
             - name: files
               mountPath: /app/data/files
@@ -58,6 +64,10 @@ spec:
               mountPath: /app/data/logs
             {{- end }}
       volumes:
+        - name: download-work
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
         {{- if .Values.fileProcessing.enabled }}
         - name: files
           persistentVolumeClaim:

@@ -58,6 +58,8 @@ spec:
         - name: {{ .Values.contentExternal.nameOverride }}
           image: "{{ .Values.contentExternal.image.repository }}:{{ .Values.contentExternal.image.tag }}"
           imagePullPolicy: {{ .Values.contentExternal.image.pullPolicy }}
+          securityContext:
+            {{- include "ckb.containerSecurityContext" (dict "settings" .Values.containerSecurityContext "uid" 10001) | nindent 12 }}
           env:
             # CONTENT_WORK_DIR and the volumeMount below are templated from
             # the same guarded value on purpose. If they drift, the run lock

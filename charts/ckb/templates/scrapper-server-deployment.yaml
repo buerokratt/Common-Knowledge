@@ -19,6 +19,8 @@ spec:
         - name: {{ .Values.scrapperServer.nameOverride }}
           image: "{{ .Values.scrapperServer.image.repository }}:{{ .Values.scrapperServer.image.tag }}"
           imagePullPolicy: {{ .Values.scrapperServer.image.pullPolicy }}
+          securityContext:
+            {{- include "ckb.containerSecurityContext" (dict "settings" .Values.containerSecurityContext "uid" 10001) | nindent 12 }}
           env:
             {{- include "ckb.scrapper.brokerEnv" (dict "root" $ "component" "scrapperServer") | nindent 12 }}
             {{- range .Values.scrapperServer.env }}

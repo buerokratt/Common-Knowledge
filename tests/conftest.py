@@ -96,8 +96,12 @@ def _wait_http(url: str, timeout: int = 60, interval: float = 2.0) -> None:
 def _run(
     cmd: list[str], cwd: Path | None = None, check: bool = True
 ) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    if TEST_SCRAPPED_DIR.exists():
+        env["CLEANING_TEST_GID"] = str(TEST_SCRAPPED_DIR.stat().st_gid)
     return subprocess.run(
         cmd,
+        env=env,
         cwd=str(cwd or PROJECT_ROOT),
         check=check,
         capture_output=True,
@@ -223,6 +227,9 @@ class CleaningTestStack:
             if d.exists():
                 shutil.rmtree(d)
             d.mkdir(parents=True, exist_ok=True)
+
+        # New test directories inherit the group shared with cleaning-server-test.
+        TEST_SCRAPPED_DIR.chmod(0o2750)
 
         # Step 1: Start Vault and mock-ruuter
         logger.info("Starting vault-test and mock-ruuter...")
@@ -393,6 +400,7 @@ def scrapped_dir(cleaning_stack: CleaningTestStack) -> Generator[Path, None, Non
     """
     test_dir = TEST_SCRAPPED_DIR / f"test-{time.time_ns()}"
     test_dir.mkdir(parents=True, exist_ok=True)
+    test_dir.chmod(0o2770)
     yield test_dir
     if test_dir.exists():
         shutil.rmtree(test_dir, ignore_errors=True)
@@ -471,6 +479,9 @@ def write_test_file(
         encoding="utf-8",
     )
 
-    (directory / "test.log").touch()
+    # Pytest creates the file, but the cleaning container appends to it.
+    log_file = directory / "test.log"
+    log_file.touch()
+    log_file.chmod(0o660)
 
     return file_path, meta_path

@@ -23,6 +23,8 @@ spec:
         - name: {{ .Values.searchService.nameOverride | default "search-service" }}
           image: "{{ .Values.searchService.image.repository }}:{{ .Values.searchService.image.tag }}"
           imagePullPolicy: {{ .Values.searchService.image.pullPolicy }}
+          securityContext:
+            {{- include "ckb.containerSecurityContext" (dict "settings" .Values.containerSecurityContext "uid" 1001) | nindent 12 }}
           ports:
             - containerPort: {{ .Values.searchService.service.port }}
           env:

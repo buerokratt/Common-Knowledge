@@ -592,7 +592,7 @@ def test_an_unconfigured_destination_names_every_missing_variable() -> None:
 def _destination_settings(**overrides: object) -> Settings:
     values: dict[str, object] = {
         "content_external_store_backend": "s3",
-        "external_s3_endpoint_url": "http://store.invalid:9000",
+        "external_s3_endpoint_url": "https://store.invalid:9000",
         "external_s3_bucket_name": BUCKET,
         "external_s3_access_key_id": SecretStr("k"),
         "external_s3_secret_access_key": SecretStr("s"),
@@ -609,7 +609,7 @@ def _destination_settings(**overrides: object) -> Settings:
 def test_the_destination_is_never_ckbs_own_bucket() -> None:
     """Rule 1's bucket-level twin: CKB's bucket holds uploads/scrapped-data/."""
     settings = _destination_settings(
-        s3_endpoint_url="http://store.invalid:9000/",
+        s3_endpoint_url="https://store.invalid:9000/",
         s3_bucket_name=BUCKET,
     )
     with pytest.raises(ConfigurationError, match="CKB's own bucket"):
@@ -627,7 +627,7 @@ def test_a_same_named_bucket_on_another_endpoint_is_allowed() -> None:
 def test_the_destination_honours_the_batch_delete_declaration() -> None:
     settings = Settings.model_construct(
         content_external_store_backend="s3",
-        external_s3_endpoint_url="http://store.invalid:9000",
+        external_s3_endpoint_url="https://store.invalid:9000",
         external_s3_bucket_name=BUCKET,
         external_s3_access_key_id=SecretStr("k"),
         external_s3_secret_access_key=SecretStr("s"),

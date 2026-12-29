@@ -15,6 +15,9 @@ spec:
       labels:
         app: {{ .Values.dataMapper.nameOverride | default "data-mapper" }}
     spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       initContainers:
         - name: git-clone
           image: alpine/git:latest

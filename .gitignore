@@ -5,6 +5,7 @@
 /loba
 node_modules
 **/package-lock.json
+!/search-service/package-lock.json
 .vscode
 exported-data
 .env

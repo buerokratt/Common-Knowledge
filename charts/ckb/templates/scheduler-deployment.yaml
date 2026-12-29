@@ -19,6 +19,8 @@ spec:
         - name: {{ .Values.scheduler.nameOverride }}
           image: "{{ .Values.scheduler.image.repository }}:{{ .Values.scheduler.image.tag }}"
           imagePullPolicy: {{ .Values.scheduler.image.pullPolicy }}
+          securityContext:
+            {{- include "ckb.containerSecurityContext" (dict "settings" .Values.containerSecurityContext "uid" 10001) | nindent 12 }}
           ports:
             - containerPort: {{ .Values.scheduler.service.port }}
 {{- end }}
