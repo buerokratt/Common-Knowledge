@@ -554,7 +554,7 @@
     "comprehensiveQualityControlInfo": "Kasuta kvaliteedikontrolli info",
     "comprehensiveQualityControlTooltip": "Keelemudel võrdleb puhastamise käigus eraldatud teksti algse HTML-iga, kontrollib, et kogu tekst on alles ja õiges järjekorras ning parandab leitud vead. Kulu sõltub lehtede keerukusest, keskmiselt 0.20 - 0.50 EUR / 100 lk.",
     "extractImages": "Piltide allalaadimine",
-    "extractImagesTooltip": "Kui see on lubatud, laaditakse veebilehelt alla pildid ja salvestatakse koos tekstisisuga. Jätke märkimata, kui pildid ei ole sisu mõistmiseks vajalikud.",
+    "extractImagesTooltip": "Valik on praegu mitteaktiivne. Piltide töötlemise (OCR) tugi lisatakse hiljem.",
     "imageExtraction": "Piltide eraldamine:",
     "content": "Sisu",
     "contentPlaceholder": "Sisesta sisu siia...",
@@ -673,6 +673,7 @@
     "fileInformation": "Faili andmed",
     "results": "Tulemused",
     "uploading": "Üleslaadimine",
+    "uploadingProgress": "Üleslaadimine: {{current}}/{{total}}",
     "chooseFile": "Vali fail",
     "dropFilesOrClick": "Lohista failid siia või klõpsa sirvimiseks",
     "saveSuccess": "Failid on edukalt salvestatud",
@@ -691,7 +692,6 @@
     "uploaded": "üles laaditud.",
     "overwriteFile": "on juba süsteemis olemas. Faili ülekirjutamine kustutab andmed. Kas soovid faili üle kirjutada?",
     "maxSizeAllowed": "Maksimaalne lubatud suurus:",
-    "of": "kohta",
     "deleteFile": "Kustuta {{name}}"
   },
   "reports": {

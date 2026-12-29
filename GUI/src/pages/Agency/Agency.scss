@@ -29,6 +29,18 @@
     input[type='radio'] {
       accent-color: #005AA3;
     }
+
+    &--disabled {
+      cursor: not-allowed;
+
+      input[type='checkbox'] {
+        cursor: not-allowed;
+      }
+
+      > span {
+        color: #C0C2C9;
+      }
+    }
   }
 
   &__row {

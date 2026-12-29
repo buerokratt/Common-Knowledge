@@ -17,10 +17,6 @@ import Reports from 'pages/Reports';
 import Report from 'pages/Reports/Report';
 import AddAgency from 'pages/Agency/SaveAgency';
 
-// Import new API components
-import ApiList from 'pages/API';
-import ApiDetail from 'pages/API/ApiDetail';
-
 import './locale/et_EE';
 import useTabCloseEffect from 'hooks/useTabCloseEffects';
 import { CKB_BASE, ckbPath } from 'utils/paths';
@@ -106,10 +102,11 @@ const App: FC = () => {
         <Route path="agency/add" element={<AddAgency />} />
         <Route path="agency/:id" element={<Agency />} />
 
-        {/* API Integration routes */}
-        <Route path="api" element={<ApiList />} />
-        <Route path="api/:id" element={<ApiDetail />} />
-        <Route path="api/:id/schedule" element={<Settings />} />
+        {/* API integrations are not available yet: redirect direct URLs */}
+        <Route
+          path="api/*"
+          element={<Navigate to={ckbPath('/agency')} replace />}
+        />
 
         {/* Unified files route */}
         <Route path="source/:id/files" element={<Files />} />

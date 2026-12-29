@@ -258,6 +258,18 @@
     .checkbox__item label {
       font-size: 14px;
     }
+
+    &--disabled {
+      cursor: not-allowed;
+
+      input[type='checkbox'] {
+        cursor: not-allowed;
+      }
+
+      > span {
+        color: #C0C2C9;
+      }
+    }
   }
 
   &__info-btn {
