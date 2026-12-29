@@ -17,6 +17,15 @@ spec:
         - name: {{ .Values.gui.nameOverride | default "gui" }}
           image: "{{ .Values.gui.image.repository }}:{{ .Values.gui.image.tag }}"
           imagePullPolicy: {{ .Values.gui.image.pullPolicy }}
+          {{- $csp := "" }}
+          {{- range .Values.gui.env }}
+          {{- if eq .name "REACT_APP_CSP" }}
+          {{- $csp = .value }}
+          {{- end }}
+          {{- end }}
+          env:
+            - name: REACT_APP_CSP
+              value: {{ required "gui.env must include REACT_APP_CSP" $csp | quote }}
           ports:
             - containerPort: {{ .Values.gui.service.port }}
 {{- end }}

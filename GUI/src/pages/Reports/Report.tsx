@@ -1,4 +1,5 @@
 import { FC, useState, useMemo } from 'react';
+import HttpLink from 'components/HttpLink';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
@@ -147,16 +148,9 @@ const Report: FC = () => {
       header: t('knowledgeBase.url'),
       enableColumnFilter: false,
       cell: ({ row }) => (
-        <Tooltip content={row.original.url}>
-          <a
-            href={row.original.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{ textDecoration: 'underline', color: '#005AA3' }}
-          >
-            {row.original.url}
-          </a>
-        </Tooltip>
+        <HttpLink url={row.original.url}>
+          {row.original.url}
+        </HttpLink>
       ),
     },
     {

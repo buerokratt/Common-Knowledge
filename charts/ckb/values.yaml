@@ -392,7 +392,7 @@ gui:
     - name: REACT_APP_CUSTOMER_SERVICE_LOGIN
       value: http://localhost:3004/et/login
     - name: REACT_APP_CSP
-      value: "upgrade-insecure-requests; default-src 'self'; font-src 'self' data:; img-src * data:; script-src 'self' 'unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; connect-src 'self' http://localhost:8086 http://localhost:8085 http://localhost:4040 https://admin.dev.buerokratt.ee/chat/menu.json https://*.s3.amazonaws.com;"
+      value: "upgrade-insecure-requests; default-src 'self'; font-src 'self' data:; img-src * data:; script-src 'self'; style-src 'self' 'nonce-__STYLE_NONCE__'; object-src 'none'; connect-src 'self' http://localhost:8086 http://localhost:8085 http://localhost:4040 https://admin.dev.buerokratt.ee/chat/menu.json https://*.s3.amazonaws.com;"
     - name: DEBUG_ENABLED
       value: "true"
     - name: CHOKIDAR_USEPOLLING

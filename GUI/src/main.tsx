@@ -1,4 +1,5 @@
 import React from 'react';
+import { setNonce } from 'get-nonce';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import {
@@ -14,6 +15,10 @@ import { ToastProvider } from 'context/ToastContext';
 import 'styles/main.scss';
 import '../i18n';
 import { CookiesProvider } from 'react-cookie';
+
+// Radix uses react-style-singleton for dialog scroll locking.
+const styleNonce = document.querySelector<HTMLMetaElement>('meta[name="style-nonce"]')?.nonce;
+if (styleNonce) setNonce(styleNonce);
 
 // Local development can opt out of the real TIM-backed auth via REACT_APP_LOCAL=true,
 // which routes every 'prod' query at the mocked Ruuter routes under generic/. This is

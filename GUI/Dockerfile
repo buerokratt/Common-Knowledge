@@ -5,9 +5,9 @@ WORKDIR /usr/ckb
 COPY ./package*.json ./
 
 FROM image AS build
-RUN npm install --legacy-peer-deps --mode=development
+RUN npm ci --legacy-peer-deps
 COPY . .
-RUN ./node_modules/.bin/vite build --mode=development
+RUN ./node_modules/.bin/vite build
 VOLUME /usr/ckb
 
 FROM $nginx_version AS web
